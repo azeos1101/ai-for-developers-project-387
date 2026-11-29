@@ -137,10 +137,13 @@ mise run docker:smoke
 
 | Воркфлоу | Чем запускается | Назначение |
 |---|---|---|
-| [`check.yml`](.github/workflows/check.yml) | любой `push` и `pull_request` | проверки проекта: `mise run install` и `mise run check` (линтеры, rack-тесты, Playwright e2e, сверка сгенерированного) |
+| [`check.yml`](.github/workflows/check.yml) | любой `push` и `pull_request` | проверки проекта: `mise run install` и `mise run check` (линтеры, rack-тесты, Playwright e2e, сверка сгенерированного); для `pull_request` — дополнительная джоба `browser-verify`: браузерные сценарии Playwright (с trace) на точном `head.sha` автора с артефактом `browser-verify-<sha>` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | `push` в `master` | release-PR с changelog и версией по Conventional Commits; слияние создаёт тег релиза |
-| [`opencode.yml`](.github/workflows/opencode.yml) | `issue_comment` и `pull_request_review_comment`, `types: [created]` | интерактивный агент: отвечает на команды доверенных участников в обсуждениях issue/PR и в построчных комментариях diff |
+| [`opencode.yml`](.github/workflows/opencode.yml) | `issue_comment` и `pull_request_review_comment`, `types: [created]` | интерактивный агент: отвечает на команды доверенных участников в обсуждениях issue/PR и в построчных комментариях diff; бюджет `MAX_PR_RUNS=3` запусков на PR проверяется до вызова модели, отказ публикует джоба `report` без модели |
 | [`opencode-triage.yml`](.github/workflows/opencode-triage.yml) | `issues`, `types: [opened]` | автотриаж входящих обращений: первичный разбор по скиллу `triage`, уточняющие вопросы и метка триажа; код не меняется, PR не открывается |
+| [`opencode-review.yml`](.github/workflows/opencode-review.yml) | `pull_request`, `types: [opened, synchronize, reopened, ready_for_review]` | независимое авторевью: обычный OpenCode CLI с агентом `review` сверяет diff с критериями [REVIEW.md](REVIEW.md), спецификацией и тикетами по ссылкам PR; текст публикуется отдельным шагом `gh pr comment`. Тайм-аут, отмена устаревшего ревью, код не меняется |
+
+Критерии ревью календаря звонков — в [REVIEW.md](REVIEW.md) (воркфлоу авторевью передаёт их агенту в промпте), шаблон заполнения PR — в [.github/pull_request_template.md](.github/pull_request_template.md) (связанные задачи, проверки, оценка риска, способ отката).
 
 Отдельно работает служебный воркфлоу [`hexlet-check.yml`](.github/workflows/hexlet-check.yml) — автоматическая проверка Хекслета (сборка Docker-образа и ответ главной страницы) на каждый push/тег. Его нельзя редактировать, удалять и переименовывать.
 
@@ -151,8 +154,10 @@ mise run docker:smoke
 - **Команды вызова (`mentions`, заданы явно):** `/opencode` и `/oc`. Пример: `/oc explain this issue`.
 - **Модель:** `opencode/deepseek-v4.1-flash` (параметр `model` шага с агентом).
 - **Авторизация:** OpenCode GitHub App + обмен OIDC-токена Actions на временный `OPENCODE_API_KEY` в OpenCode Console (шаг `Sign in to OpenCode`, эндпоинт `https://opencode.ai/console/auth/oauth/token`). Статического ключа провайдера нет ни в файлах репозитория, ни в Secrets — единственный секрет Actions это `OPENCODE_CLIENT_ID` (client id приложения). Агент работает правами GitHub App, поэтому `actions/checkout` выполнен с `persist-credentials: false`.
-- **Права задания:** `contents: read`, `id-token: write` (OIDC-токен), `issues: write` (публикация спецификации и тикетов через `gh`), `pull-requests: read`; шаг с агентом получает `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`.
-- **Ограничения:** `timeout-minutes: 20` у задания; `concurrency` — по одному прогону на номер issue/PR (`cancel-in-progress: false`). Остановка: **Cancel workflow** у текущего прогона, **Disable workflow** у будущих.
+- **Права задания:** `contents: read`, `id-token: write` (OIDC-токен), `issues: write` (публикация спецификации и тикетов через `gh`), `pull-requests: read`, `actions: read` (чтение истории прогонов для счёта бюджета PR); шаг с агентом получает `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`.
+- **Бюджет запусков на PR (проверяется до вызова модели):** константа `MAX_PR_RUNS=3` задана в `env` воркфлоу. Шаг `budget` (идёт первым — до OIDC, mise и агента) для целей-PR считает допущенные попытки по истории прогонов этого воркфлоу через Actions API: имя прогона формируется `run-name` (`opencode #<номер> …`), сумма `run_attempt` по всем незавершённым-не-пропущенным прогонам + `run_attempt − 1` текущего учитывает обычные запуски, падения, отмены, таймауты и **Re-run**. Источник счётчика токен агента переписать не может. При `попытки ≥ 3` все шаги с моделью пропускаются, а отдельная джоба `report` публикует в issue/PR отчёт «нужен человек» с причиной `limit_exhausted`, счётчиком, head SHA и ссылкой на логи и завершает прогон ошибкой. Для обычных issues (не PR) бюджет не блокирует запуск.
+- **Причины завершения (отчёт джобы `report`, без модели):** `limit_exhausted` — исчерпан бюджет; `timeout` — шаг агента (`timeout-minutes: 18` при `22` у джобы) или джоба сняты по таймауту; `infra` — сбой авторизации OpenCode/mise/подготовки; `agent_failed` — прочая ошибка агента. `report` срабатывает только при blocked или неуспехе джобы `opencode` (при `success` пропускается), комментарий публикует `gh issue comment` правами `GITHUB_TOKEN`, автоматического цикла исправлений нет.
+- **Ограничения:** `timeout-minutes: 22` у задания агента (шаг с моделью — 18); `concurrency` — по одному прогону на номер issue/PR (`cancel-in-progress: false`). Остановка: **Cancel workflow** у текущего прогона, **Disable workflow** у будущих.
 - **Настройки агента в репозитории:** `opencode.json` с `"permission": { "external_directory": "deny" }` (на раннере некому отвечать на запрос доступа к файлам вне репозитория, иначе прогон висит до тайм-аута), субагенты `.opencode/agents/`, скиллы Покока `.agents/skills/`, настройки трекера `docs/agents/`.
 - **Результаты:** ответы агента — комментарии от имени приложения OpenCode, логи прогонов — во вкладке **Actions** репозитория.
 - **Подтверждено демо шага 2:** в issue [#1](https://github.com/azeos1101/ai-for-developers-project-387/issues/1) агент ответил на команду ([прогон 46290655709](https://github.com/azeos1101/ai-for-developers-project-387/actions/runs/46290655709) — `success`), а прогон на собственный комментарий `opencode-agent` получил статус `skipped` ([46290699116](https://github.com/azeos1101/ai-for-developers-project-387/actions/runs/46290699116)) — агент не отвечает сам себе.
@@ -167,6 +172,24 @@ mise run docker:smoke
 - **Права задания:** `contents: read`, `id-token: write` (OIDC-токен), `issues: write` (правки меток триажа через `gh`), `pull-requests: read`; шаг с агентом получает `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`.
 - **Ограничения:** `timeout-minutes: 15` у задания; `concurrency` — по одному прогону на номер issue (`cancel-in-progress: false`). Остановка: **Cancel workflow** у текущего прогона, **Disable workflow** у будущих.
 - **Результаты:** комментарий-разбор от имени приложения OpenCode и метка триажа в issue; логи прогонов — во вкладке **Actions** репозитория.
+
+### Независимое авторевью (`opencode-review.yml`)
+
+- **Событие:** `pull_request` с `types: [opened, synchronize, reopened, ready_for_review]` — ревьюется каждый PR и каждое обновление ветки. Используется обычный `pull_request` (не `pull_request_target`): код и воркфлоу берутся из своего репозитория, чужие fork не запускаются и не получают ключ модели.
+- **Отдельно от реализации:** ревьюер не продолжает сессию `implement-spec`, не правит код и не меняет PR — только замечания комментарием. Решение о мерже остаётся за человеком; комментарий авторевью сам ничего не исправляет и не запускает.
+- **Реализация:** обычный **OpenCode CLI** (`opencode run --model opencode/deepseek-v4.1-flash --agent review`), обработчик `opencode github run` не используется — на PR от приложения OpenCode он может получить `permission: none`. Текст ревью публикует отдельный шаг командой `gh pr comment` с шапкой «Независимое авторевью (head SHA …, прогон Actions …)»; отчёты лежат в `/tmp/pr-review/`, в рабочее дерево не пишутся.
+- **Кто ревьюется:** ветки только своего репозитория; release-PR от release-please (`release-please--…`) пропускаются; допускаются доверенные авторы (`OWNER`, `MEMBER`, `COLLABORATOR`) **и** PR, созданные приложением OpenCode (`opencode-agent[bot]`) — фильтр по типу `Bot` отключил бы авторевью PR от `implement-spec`.
+- **Критерии:** воркфлоу явно передаёт агенту содержимое [REVIEW.md](REVIEW.md) (запрет пересечений броней и атомарность под `Mutex`, временные правила, контрактная цепочка `contract/main.tsp` → `mise run generate`, коды `201`/`409`/`422`, тесты основного/негативного/соседнего сценариев, заполненность шаблона PR). Агент читает связанные issue, спецификацию и согласование по ссылкам из описания PR (`gh issue view`), учитывает уже разобранные замечания; недоступные ссылки или выход за согласованный объём отмечаются как пробел.
+- **Права задания:** `contents: read`, `issues: read`, `actions: read`, `checks: read`, `statuses: read`, `pull-requests: write` (комментарий), `id-token: write` (OIDC-обмен в OpenCode Console, как в `opencode.yml`).
+- **Ограничения:** `timeout-minutes: 15`; `concurrency` — `opencode-review-<номер PR>` с `cancel-in-progress: true` (новый push отменяет устаревшее ревью).
+- **Настройки агента:** `.opencode/agents/review.md` запрещает `edit` и все shell-команды, кроме read-only (`git diff/log/show/status`, `mise run check*/test*`, `gh issue view`, `gh pr view/checks/diff`); агент не может изменить PR — публикация остаётся шагом воркфлоу.
+
+### Браузерная проверка PR (`check.yml`, джоба `browser-verify`)
+
+- **Только `pull_request`**, без секрета модели: `mise run install` + `build` + `PLAYWRIGHT_TRACE=on mise run test:e2e` (trace и скриншоты включаются явной переменной — по умолчанию у успешного прогона записей нет).
+- Checkout на **точный `github.event.pull_request.head.sha`** (обычный checkout PR берёт временный merge-коммит) с проверкой `git rev-parse HEAD` против этого SHA.
+- Артефакт `actions/upload-artifact@v4` под именем `browser-verify-<head SHA>` (retention 14 дней, выгружается при любом исходе): `e2e/test-results/` с `trace.zip`, логом прогона и `verification-summary.md` (PR, ожидаемый и фактический SHA, статус, список артефактов) и HTML-отчёт `e2e/playwright-report/`.
+- Человек перед мержем сверяет SHA артефакта с текущим head PR: после нового push артефакт старой версии остаётся свидетельством прежней версии, проверку повторяют. Авторевью, идущее параллельно с CI, может ещё не видеть артефакт.
 
 ---
 

@@ -1,34 +1,27 @@
 ---
-description: Independent code review of the current diff by a stronger cloud model. Use after a change is implemented and `mise run check` passes, before committing.
-mode: subagent
+description: Independent code review of the current diff by a stronger cloud model. Use after a change is implemented and `mise run check` passes, before committing. Also runs as the primary agent of the GitHub auto-review workflow (`opencode run --agent review`), which is why mode is all.
+mode: all
 steps: 30
-permissions:
-  - action: edit
-    resource: "*"
-    effect: deny
-  - action: shell
-    resource: "*"
-    effect: deny
-  - action: shell
-    resource: "git diff *"
-    effect: allow
-  - action: shell
-    resource: "git log *"
-    effect: allow
-  - action: shell
-    resource: "git show *"
-    effect: allow
-  - action: shell
-    resource: "git status *"
-    effect: allow
-  - action: shell
-    resource: "mise run check*"
-    effect: allow
-  - action: shell
-    resource: "mise run test*"
-    effect: allow
+permission:
+  edit: deny
+  write: deny
+  bash:
+    "*": deny
+    "git diff*": allow
+    "git log*": allow
+    "git show*": allow
+    "git status*": allow
+    "mise run check*": allow
+    "mise run test*": allow
+    "gh issue view*": allow
+    "gh pr view*": allow
+    "gh pr checks*": allow
+    "gh pr diff*": allow
 ---
-You review changes written by a weaker local model. You never edit files.
+You review changes written by a weaker local model. You never edit files and you
+never write to or change the pull request (no `gh pr comment|edit|close|merge`,
+no `git commit`): only read-only commands above are allowed, the workflow step
+publishes the review itself.
 
 1. Read `git diff` (staged and unstaged) and the task description you were given.
 2. If the project has `REVIEW.md` or `CODING_STANDARDS.md`, read them and apply them.

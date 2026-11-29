@@ -1,0 +1,177 @@
+name: opencode-review
+
+# Независимое авторевью каждого pull request (шаг 4). Отдельно от реализации:
+# обычный OpenCode CLI готовит текст ревью по критериям REVIEW.md, затем
+# отдельный шаг публикует его командой `gh pr comment`. Обработчик
+# `opencode github run` на PR от приложения OpenCode может получить
+# `permission: none`, поэтому для этой роли выбран обычный CLI, а проверка доверия
+# автора и ветки — в самом воркфлоу. Ревью не правит код и не меняет PR.
+# Обычный `pull_request` (не `pull_request_target`): код и воркфлоу берутся из
+# своего репозитория, чужие fork не запускаются и не получают секрет модели.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# Новый push в PR отменяет устаревшее ревью того же PR.
+concurrency:
+  group: opencode-review-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Только ветки своего репозитория; release-PR от release-please не ревьюятся;
+    # допускаются доверенные авторы ИЛИ PR, созданные приложением OpenCode:
+    # PR от implement-spec обязан получать авторевью, поэтому фильтр по типу
+    # автора `Bot` здесь не применяется.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      !startsWith(github.event.pull_request.head.ref, 'release-please--') &&
+      (contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.pull_request.author_association) ||
+      github.event.pull_request.user.login == 'opencode-agent[bot]' ||
+      github.event.pull_request.user.login == 'opencode-agent')
+    permissions:
+      contents: read
+      issues: read
+      actions: read
+      checks: read
+      statuses: read
+      pull-requests: write
+      id-token: write
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      # Точный коммит автора: ревью читает тот же код, что проверяет CI.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      # Тот же OIDC-обмен, что в opencode.yml: временный OPENCODE_API_KEY из
+      # OpenCode Console, единственный секрет репозитория — OPENCODE_CLIENT_ID.
+      - name: Sign in to OpenCode
+        env:
+          AUDIENCE: https://opencode.ai/console
+          OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENCODE_CLIENT_ID:-}" ]; then
+            echo "::error::Секрет OPENCODE_CLIENT_ID не задан в настройках Actions репозитория"
+            exit 1
+          fi
+          oidc=$(curl -sS --fail --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r '.value')
+          if [ -z "$oidc" ] || [ "$oidc" = "null" ]; then
+            echo "::error::GitHub Actions не выдал OIDC-токен (проверьте разрешение id-token: write)"
+            exit 1
+          fi
+          token=$(curl -sS --fail -X POST https://opencode.ai/console/auth/oauth/token \
+            --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+            --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt" \
+            --data-urlencode "client_id=$OPENCODE_CLIENT_ID" \
+            --data-urlencode "subject_token=$oidc" | jq -r '.access_token')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::error::OpenCode Console не вернул access_token (проверьте OPENCODE_CLIENT_ID и установку приложения)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"
+
+      # Установка CLI с кэшем бинарника (как в anomalyco/opencode/github):
+      # при промахе кэша ставится свежая версия скриптом установки.
+      - name: Cache OpenCode CLI
+        id: cli-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.opencode/bin
+          key: opencode-cli-${{ runner.os }}-v1
+
+      - name: Install OpenCode CLI
+        if: steps.cli-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          curl -fsSL https://opencode.ai/install | bash
+
+      - name: Put OpenCode CLI in PATH
+        run: echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+
+      # Контекст PR готовится вне рабочего дерева (/tmp/pr-review/), чтобы ревью
+      # не писало отчёты в коммит; агент читает их из промпта, а связанные issue
+      # — командой `gh issue view` (read-only).
+      - name: Prepare PR context
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/pr-review
+          gh pr view "$PR_NUMBER" --json title,body,baseRefName,headRefOid,changedFiles,additions,deletions,files,comments,reviews > /tmp/pr-review/pr.json
+          gh pr diff "$PR_NUMBER" > /tmp/pr-review/diff.txt
+          # проверки могут ещё не стартовать или быть в процессе — ревью не ждёт их
+          gh pr checks "$PR_NUMBER" > /tmp/pr-review/checks.txt 2>&1 || echo 'checks ещё не доступны — сверить статусы перед мержем' > /tmp/pr-review/checks.txt
+
+      - name: Run review (OpenCode CLI, agent review)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          {
+            echo "Ты независимый ревьюер pull request #${PR_NUMBER} (head SHA ${HEAD_SHA}). Код PR проверен в текущем рабочем дереве на этом SHA."
+            echo
+            echo "Правила роли: ты НЕ редактируешь файлы и НЕ меняешь pull request (никаких gh pr comment/edit/close/merge и git commit). Твоя задача — только текст ревью финальным сообщением. Разрешены read-only команды: git diff/log/show/status, gh pr view/diff/checks, gh issue view."
+            echo
+            echo "Порядок ревью:"
+            echo "1. Прочитай критерии ниже (они же лежат в REVIEW.md репозитория), а также AGENTS.md, GLOSSARY.md и docs/agents/issue-tracker.md."
+            echo "2. По ссылкам из описания PR найди исходное обращение, спецификацию в GitHub Issues, тикеты и комментарий согласования человеком — прочитай их командой \`gh issue view <number>\`. Если ссылки недоступны или изменение выходит за согласованный объём, прямо отметь этот пробел."
+            echo "3. Сверь diff с критериями REVIEW.md: запрет пересечений броней и атомарность под Mutex, временные правила (14 дней, 09:00–18:00 Europe/Moscow, шаг 30 мин, прошлое недоступно), контрактная цепочка contract/main.tsp -> mise run generate, запрет ручной правки сгенерированного, коды 201/409/422 строго по контракту, отсутствие rescue nil / пустых rescue / тихих дефолтов."
+            echo "4. Проверь тесты: основной, негативный и соседний сценарии; ожидания из требований, а не вычисленные проверяемым кодом; без моков своего кода."
+            echo "5. Проверь заполненность разделов шаблона PR: «Проверки» (команды, прогоны CI, head SHA, артефакт browser-verify), «Оценка риска» (обоснование последствиями ошибки, не числом строк), «Способ отката» (команды Git, проверка восстановления, влияние на данные). Артефакта browser-verify ещё может не быть — отметь это как непроверенное, а не как дефект."
+            echo "6. Учти уже разобранные замечания из комментариев ниже: исправленные не повторяй, обоснованно отклонённые не оспаривай; проверяй новые правки и затронутое поведение."
+            echo
+            echo "Формат каждого замечания: \`файл:строка — проблема — условия возникновения ошибки и её последствие — конкретное исправление\`. Форматирование проверяет линтер, его замечания не повторяй. mise run check не запускай (окружение не установлено, проверки идут в CI). Если подтверждённых дефектов нет, скажи об этом прямо и коротко, не выдумывай придирки; перечисли, что не проверял."
+            echo
+            echo '## Критерии ревью (REVIEW.md)'
+            echo
+            cat REVIEW.md
+            echo
+            echo "## Описание PR #${PR_NUMBER}"
+            echo
+            jq -r '.title, ""' /tmp/pr-review/pr.json
+            jq -r '.body // ""' /tmp/pr-review/pr.json
+            echo
+            echo '## Изменённые файлы'
+            echo
+            jq -r '.files[]? | "- \(.path) (+\(.additions)/-\(.deletions))"' /tmp/pr-review/pr.json
+            jq -r '"Итого: \(.changedFiles) файлов, +\(.additions)/-\(.deletions) строк"' /tmp/pr-review/pr.json
+            echo
+            echo '## Комментарии PR (уже разобранные замечания)'
+            echo
+            jq -r '.comments[]? | "### \(.author.login), \(.createdAt)\n\n\(.body)\n"' /tmp/pr-review/pr.json
+            echo
+            echo '## Статусы проверок CI'
+            echo
+            cat /tmp/pr-review/checks.txt
+            echo
+            echo '## Diff PR (до 120 КБ; полные файлы доступны в рабочем дереве)'
+            echo
+            head -c 120000 /tmp/pr-review/diff.txt
+          } > /tmp/pr-review/prompt.md
+          opencode run --model opencode/deepseek-v4.1-flash --agent review < /tmp/pr-review/prompt.md > /tmp/pr-review/review.md
+
+      # Публикация отдельно от агента: права на комментарий PR у шага, а не у
+      # агента; пустой отчёт не публикуется, прогон падает и это видно.
+      - name: Publish review comment
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ ! -s /tmp/pr-review/review.md ]; then
+            echo "::error::Отчёт ревью пуст — комментарий не опубликован"
+            exit 1
+          fi
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          printf '## Независимое авторевью (head SHA `%s`, [прогон Actions](%s))\n\n' "$HEAD_SHA" "$run_url" > /tmp/pr-review/comment.md
+          cat /tmp/pr-review/review.md >> /tmp/pr-review/comment.md
+          gh pr comment "$PR_NUMBER" --body-file /tmp/pr-review/comment.md

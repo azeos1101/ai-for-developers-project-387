@@ -18,3 +18,78 @@ jobs:
       - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
       - run: mise run install
       - run: mise run check
+
+  # Шаг 4: независимая браузерная проверка точного коммита автора PR. Checkout
+  # без ref берёт временный merge-коммит, поэтому head SHA указывается явно и
+  # сверяется с git rev-parse HEAD. Секрет модели не нужен: только mise и
+  # Playwright. Playwright trace включается явно (PLAYWRIGHT_TRACE=on) — иначе
+  # у успешного прогона артефакта-свидетельства нет. Прогон основного и
+  # соседнего сценариев сохраняется в артефакт browser-verify-<head SHA>;
+  # после нового push артефакт старой версии остаётся, проверку повторяют.
+  browser-verify:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    env:
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      EXPECTED_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+
+      - name: Verify exact head SHA
+        run: |
+          set -euo pipefail
+          actual_sha=$(git rev-parse HEAD)
+          echo "PR #${PR_NUMBER}: ожидается ${EXPECTED_SHA}, фактический ${actual_sha}"
+          if [ "$actual_sha" != "$EXPECTED_SHA" ]; then
+            echo "::error::checkout на ${actual_sha} не совпадает с head SHA PR ${EXPECTED_SHA}"
+            exit 1
+          fi
+
+      - uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+      - run: mise run install
+      - run: mise run build
+
+      - name: Browser check on head SHA (Playwright with trace)
+        run: |
+          set -euo pipefail
+          e2e_status=0
+          PLAYWRIGHT_TRACE=on mise run test:e2e > /tmp/browser-verify.log 2>&1 || e2e_status=$?
+          tail -n 40 /tmp/browser-verify.log
+          status=passed
+          [ "$e2e_status" -eq 0 ] || status=failed
+          actual_sha=$(git rev-parse HEAD)
+          mkdir -p e2e/test-results
+          cp /tmp/browser-verify.log e2e/test-results/browser-verify.log
+          {
+            echo "# Браузерная проверка PR #${PR_NUMBER}"
+            echo
+            echo "- expected_head_sha: \`${EXPECTED_SHA}\`"
+            echo "- фактический git rev-parse HEAD: \`${actual_sha}\`"
+            echo "- прогон: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+            echo "- статус: ${status} (код выхода e2e: ${e2e_status})"
+            echo
+            echo '## Тесты и артефакты'
+            echo
+            find e2e/test-results -name 'trace.zip' -o -name '*.png' | sort
+            echo
+            echo '- лог прогона: e2e/test-results/browser-verify.log'
+            echo '- HTML-отчёт: e2e/playwright-report/index.html'
+          } > e2e/test-results/verification-summary.md
+          exit "$e2e_status"
+
+      - name: Upload browser verification artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-verify-${{ github.event.pull_request.head.sha }}
+          path: |
+            e2e/test-results/
+            e2e/playwright-report/
+          if-no-files-found: warn
+          retention-days: 14

@@ -38,6 +38,13 @@ const REMOTE_PORT = 4589
 // локальными серверами ниже.
 const REMOTE_BASE_URL = process.env.E2E_BASE_URL
 
+// Шаг 4: браузерная проверка PR в CI (джоба browser-verify в check.yml).
+// PLAYWRIGHT_TRACE=on включает trace и скриншоты ЯВНО: по умолчанию у успешного
+// прогона записей нет, и артефакт browser-verify-<head SHA> остаётся без
+// свидетельства проверки. Без переменной — прежнее быстрое поведение локального
+// прогона (trace не пишется).
+const WITH_TRACE = process.env.PLAYWRIGHT_TRACE === 'on'
+
 const server = (port: number) => ({
   command: 'mise run run',
   env: { PORT: String(port) },
@@ -54,6 +61,7 @@ export default defineConfig({
   reporter: [['list'], ['html', { open: 'never' }]],
   use: {
     baseURL: REMOTE_BASE_URL ?? `http://127.0.0.1:${PORT}`,
+    ...(WITH_TRACE ? ({ trace: 'on', screenshot: 'on' } as const) : {}),
   },
   projects: [
     {
