@@ -131,6 +131,30 @@ mise run docker:smoke
 
 После подключения попросите агента создать веб-сервис из корневого `Dockerfile` со стартом по переменной `PORT` и проверить `/api/health` и пользовательский сценарий по публичной ссылке.
 
+## Автоматизация разработки (GitHub Actions)
+
+Процесс разработки автоматизирует агент OpenCode: событие в репозитории запускает его внутри GitHub Actions, а ответ появляется комментарием от имени установленного на репозиторий **OpenCode GitHub App**. Прогоны смотрят во вкладке **[Actions](https://github.com/azeos1101/ai-for-developers-project-387/actions)**.
+
+| Воркфлоу | Чем запускается | Назначение |
+|---|---|---|
+| [`check.yml`](.github/workflows/check.yml) | любой `push` и `pull_request` | проверки проекта: `mise run install` и `mise run check` (линтеры, rack-тесты, Playwright e2e, сверка сгенерированного) |
+| [`release-please.yml`](.github/workflows/release-please.yml) | `push` в `master` | release-PR с changelog и версией по Conventional Commits; слияние создаёт тег релиза |
+| [`opencode.yml`](.github/workflows/opencode.yml) | `issue_comment` и `pull_request_review_comment`, `types: [created]` | интерактивный агент: отвечает на команды доверенных участников в обсуждениях issue/PR и в построчных комментариях diff |
+
+Отдельно работает служебный воркфлоу [`hexlet-check.yml`](.github/workflows/hexlet-check.yml) — автоматическая проверка Хекслета (сборка Docker-образа и ответ главной страницы) на каждый push/тег. Его нельзя редактировать, удалять и переименовывать.
+
+### Интерактивный агент (`opencode.yml`)
+
+- **События:** `issue_comment` (обсуждение issue или pull request) и `pull_request_review_comment` (комментарий к строке diff), только `types: [created]` — редактирование комментария агента не вызывает.
+- **Фильтры в `if`:** комментарии ботов игнорируются (агент не отвечает на собственные сообщения); принимаются только доверенные авторы (`OWNER`, `MEMBER`, `COLLABORATOR`); `pull_request_review_comment` из чужого fork не запускается, поэтому недоверенные PR не получают доступ к ключу модели; работа начинается только при команде в тексте комментария.
+- **Команды вызова (`mentions`, заданы явно):** `/opencode` и `/oc`. Пример: `/oc explain this issue`.
+- **Модель:** `opencode/deepseek-v4.1-flash` (параметр `model` шага с агентом).
+- **Авторизация:** OpenCode GitHub App + обмен OIDC-токена Actions на временный `OPENCODE_API_KEY` в OpenCode Console (шаг `Sign in to OpenCode`, эндпоинт `https://opencode.ai/console/auth/oauth/token`). Статического ключа провайдера нет ни в файлах репозитория, ни в Secrets — единственный секрет Actions это `OPENCODE_CLIENT_ID` (client id приложения). Агент работает правами GitHub App, поэтому `actions/checkout` выполнен с `persist-credentials: false`.
+- **Права задания:** `contents: read`, `id-token: write` (OIDC-токен), `issues: write` (публикация спецификации и тикетов через `gh`), `pull-requests: read`; шаг с агентом получает `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`.
+- **Ограничения:** `timeout-minutes: 20` у задания; `concurrency` — по одному прогону на номер issue/PR (`cancel-in-progress: false`). Остановка: **Cancel workflow** у текущего прогона, **Disable workflow** у будущих.
+- **Настройки агента в репозитории:** `opencode.json` с `"permission": { "external_directory": "deny" }` (на раннере некому отвечать на запрос доступа к файлам вне репозитория, иначе прогон висит до тайм-аута), субагенты `.opencode/agents/`, скиллы Покока `.agents/skills/`, настройки трекера `docs/agents/`.
+- **Результаты:** ответы агента — комментарии от имени приложения OpenCode, логи прогонов — во вкладке **Actions** репозитория.
+
 ---
 
 <details>

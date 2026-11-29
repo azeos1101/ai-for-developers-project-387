@@ -10,9 +10,7 @@
       "enabled": false
     }
   },
-  "agents": {
-    "plan": {
-      "model": "kimi-code-plan-global/k3.1-pro"
-    }
+  "permission": {
+    "external_directory": "deny"
   }
 }

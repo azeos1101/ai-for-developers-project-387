@@ -1,7 +1,6 @@
 ---
 description: Independent code review of the current diff by a stronger cloud model. Use after a change is implemented and `mise run check` passes, before committing.
 mode: subagent
-model: kimi-code-plan-global/k3.1-pro
 steps: 30
 permissions:
   - action: edit

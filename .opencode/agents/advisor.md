@@ -1,7 +1,6 @@
 ---
 description: Ask a stronger cloud model for advice when stuck. Use after the same check failed twice in a row with the same error, or for an architecture/design question. Read-only.
 mode: subagent
-model: kimi-code-plan-global/k3.1-pro
 steps: 20
 permissions:
   - action: edit

@@ -1,0 +1,85 @@
+name: opencode
+
+# Интерактивный агент OpenCode: отзывается на команды доверенных участников
+# в обсуждениях issue/PR (issue_comment) и в построчных комментариях diff
+# (pull_request_review_comment). types: [created] — правка комментария не
+# вызывает агента повторно. Ответы появляются от имени приложения OpenCode.
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+# Не более одного прогона на номер issue/PR: новый запуск не отменяет
+# текущий, а ждёт своей очереди.
+concurrency:
+  group: opencode-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  opencode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Комментарии ботов пропускаются — агент не отвечает сам себе; работают
+    # только доверенные авторы; pull_request_review_comment из чужого fork
+    # не запускается и не получает ключ модели; вызов — только по команде
+    # /opencode или /oc в тексте комментария.
+    if: >-
+      github.event.comment.user.type != 'Bot' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      (github.event_name != 'pull_request_review_comment' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      (contains(github.event.comment.body, '/oc') || contains(github.event.comment.body, '/opencode'))
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Стандартная авторизация OpenCode без статического ключа в репозитории:
+      # OIDC-токен GitHub Actions обменивается на временный OPENCODE_API_KEY
+      # в OpenCode Console. Единственный секрет репозитория — OPENCODE_CLIENT_ID
+      # (client id приложения), сам ключ в Secrets и в файлах не хранится.
+      - name: Sign in to OpenCode
+        env:
+          AUDIENCE: https://opencode.ai/console
+          OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENCODE_CLIENT_ID:-}" ]; then
+            echo "::error::Секрет OPENCODE_CLIENT_ID не задан в настройках Actions репозитория"
+            exit 1
+          fi
+          oidc=$(curl -sS --fail --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r '.value')
+          if [ -z "$oidc" ] || [ "$oidc" = "null" ]; then
+            echo "::error::GitHub Actions не выдал OIDC-токен (проверьте разрешение id-token: write)"
+            exit 1
+          fi
+          token=$(curl -sS --fail -X POST https://opencode.ai/console/auth/oauth/token \
+            --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+            --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt" \
+            --data-urlencode "client_id=$OPENCODE_CLIENT_ID" \
+            --data-urlencode "subject_token=$oidc" | jq -r '.access_token')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::error::OpenCode Console не вернул access_token (проверьте OPENCODE_CLIENT_ID и установку приложения)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"
+
+      # Агент действует правами GitHub App OpenCode; GH_TOKEN нужен скиллам
+      # to-spec/to-tickets для публикации спецификации и тикетов командой gh
+      # (токен приложения в оболочку агента не попадает).
+      - name: Run OpenCode
+        uses: anomalyco/opencode/github@latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          model: opencode/deepseek-v4.1-flash
+          mentions: "/opencode,/oc"

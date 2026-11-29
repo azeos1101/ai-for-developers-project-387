@@ -39,6 +39,14 @@
 - `README.md`: заголовок, бейдж и `git clone` на `387`, рабочая ссылка стенда (`https://hexlet-ai-386.6411130.xyz`) и команды запуска сохранены, добавлены ссылки на `v1.0.0`, `#19`, `GLOSSARY.md`, `docs/adr/`;
 - triage-метки (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) созданы в GitHub.
 
+**2026-11-29: шаг 2 🟡 (файлы подготовлены, осталось демо в GitHub):**
+- GitHub App `opencode-agent` установлен на 387; авторизация — обмен OIDC-токена Actions на временный `OPENCODE_API_KEY` в OpenCode Console (`https://opencode.ai/console/auth/oauth/token`), единственный секрет — `OPENCODE_CLIENT_ID`, статического ключа модели в репозитории и Secrets нет;
+- **модель раннера выбрана: `opencode/deepseek-v4.1-flash`** (Strata локальная, из GitHub Actions недоступна); `mentions` заданы явно: `/opencode,/oc`; включено «Allow GitHub Actions to create and approve pull requests» (понадобится release-please на шаге 4);
+- создан `.github/workflows/opencode.yml`: события `issue_comment` / `pull_request_review_comment` (`types: [created]`), фильтры (не бот, доверенный автор `OWNER/MEMBER/COLLABORATOR`, для review-comment — только PR из своего репозитория, наличие команды в тексте), `timeout-minutes: 20`, `concurrency` по номеру issue/PR, права `contents: read` / `id-token: write` / `issues: write` / `pull-requests: read`, checkout с `fetch-depth: 1` и `persist-credentials: false`, шаг `GH_TOKEN`;
+- `opencode.json`: добавлен `"permission": { "external_directory": "deny" }` (иначе на раннере зависает на запросе доступа вне репозитория), убран блок `agents.plan` с моделью `kimi-code-plan-global/k3.1-pro` — она недоступна на раннере; та же строка `model:` убрана из `.opencode/agents/review.md` и `advisor.md`, субагенты наследуют активную модель;
+- `README.md`: добавлен раздел «Автоматизация разработки (GitHub Actions)» с описанием всех воркфлоу, модели, авторизации, `mentions` и места просмотра прогонов;
+- **осталось:** закоммитить и замержить воркфлоу в основную ветку, демо `/oc explain this issue` в issue — проверить ответ агента и прогон в Actions.
+
 ## План по шагам
 
 ### Шаг 1. Описание проекта и перенос в новый репозиторий
@@ -85,5 +93,5 @@
 
 ## Открытые вопросы
 
-- **Модель для раннера**: провайдер Strata локальный — проверить, доступен ли он из GitHub Actions (адрес и ключ), иначе выбрать провайдера с публичным API-эндпоинтом для `model` в `opencode.yml`. Ключ — только в Secrets.
-- **GitHub App OpenCode**: установить `opencode-agent` на 387 (шаг 2) и проверить, что PR/комментарии идут от приложения.
+- **Демо шага 2**: после мержа `opencode.yml` проверить в issue ответ на `/oc explain this issue` и прогон в Actions (комментарии должны идти от приложения OpenCode).
+- **Авторевью (шаг 4)**: убедиться, что PR/комментарии от приложения OpenCode корректно проходят проверку доверия (`permission: none` у App — тогда для авторевью использовать CLI, как в эталоне).
