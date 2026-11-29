@@ -1,0 +1,6 @@
+# Шаг 6 (#33): обратный прокси в Docker Compose (compose.yaml) с автоматическим HTTPS
+# (сертификат Let's Encrypt Caddy получает и продлевает сам, храня его в volume caddy_data).
+hexlet-ai-386.6411130.xyz {
+	encode zstd gzip
+	reverse_proxy app:8080
+}
