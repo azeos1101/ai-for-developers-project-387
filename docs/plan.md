@@ -39,13 +39,19 @@
 - `README.md`: заголовок, бейдж и `git clone` на `387`, рабочая ссылка стенда (`https://hexlet-ai-386.6411130.xyz`) и команды запуска сохранены, добавлены ссылки на `v1.0.0`, `#19`, `GLOSSARY.md`, `docs/adr/`;
 - triage-метки (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`) созданы в GitHub.
 
-**2026-11-29: шаг 2 🟡 (файлы подготовлены, осталось демо в GitHub):**
+**2026-11-30: шаг 2 ✅ (подтверждено прогонами в GitHub Actions):**
 - GitHub App `opencode-agent` установлен на 387; авторизация — обмен OIDC-токена Actions на временный `OPENCODE_API_KEY` в OpenCode Console (`https://opencode.ai/console/auth/oauth/token`), единственный секрет — `OPENCODE_CLIENT_ID`, статического ключа модели в репозитории и Secrets нет;
 - **модель раннера выбрана: `opencode/deepseek-v4.1-flash`** (Strata локальная, из GitHub Actions недоступна); `mentions` заданы явно: `/opencode,/oc`; включено «Allow GitHub Actions to create and approve pull requests» (понадобится release-please на шаге 4);
 - создан `.github/workflows/opencode.yml`: события `issue_comment` / `pull_request_review_comment` (`types: [created]`), фильтры (не бот, доверенный автор `OWNER/MEMBER/COLLABORATOR`, для review-comment — только PR из своего репозитория, наличие команды в тексте), `timeout-minutes: 20`, `concurrency` по номеру issue/PR, права `contents: read` / `id-token: write` / `issues: write` / `pull-requests: read`, checkout с `fetch-depth: 1` и `persist-credentials: false`, шаг `GH_TOKEN`;
 - `opencode.json`: добавлен `"permission": { "external_directory": "deny" }` (иначе на раннере зависает на запросе доступа вне репозитория), убран блок `agents.plan` с моделью `kimi-code-plan-global/k3.1-pro` — она недоступна на раннере; та же строка `model:` убрана из `.opencode/agents/review.md` и `advisor.md`, субагенты наследуют активную модель;
 - `README.md`: добавлен раздел «Автоматизация разработки (GitHub Actions)» с описанием всех воркфлоу, модели, авторизации, `mentions` и места просмотра прогонов;
-- **осталось:** закоммитить и замержить воркфлоу в основную ветку, демо `/oc explain this issue` в issue — проверить ответ агента и прогон в Actions.
+- **демо шага 2 подтверждено:** воркфлоу замержен в основную ветку; в issue [#1](https://github.com/azeos1101/ai-for-developers-project-387/issues/1) пришёл ответ `opencode-agent` на команду (прогон [46290655709](https://github.com/azeos1101/ai-for-developers-project-387/actions/runs/46290655709) — `success`, 29 с, корректный разбор `docs/agents/`, `.agents/skills/` и `AGENTS.md`); антицикл ботов подтверждён: прогон [46290699116](https://github.com/azeos1101/ai-for-developers-project-387/actions/runs/46290699116) на собственный комментарий `opencode-agent` получил статус `skipped`.
+
+**2026-11-30: шаг 3 🟡 (автотриаж подготовлен, впереди цикл по issue):**
+- создан `.github/workflows/opencode-triage.yml`: событие `issues` с `types: [opened]`, инструкция разбора в `prompt` (скилл `triage`: чтение `AGENTS.md`/`GLOSSARY.md`/`docs/agents/`, сверка с кодом, вопросы по трём сценариям, валидации, контракту и UI, метка `needs-info`/`needs-triage` через `gh`, код не менять, PR не открывать);
+- фильтры: не бот, доверенный автор `OWNER/MEMBER/COLLABORATOR`, пропуск подготовленных тикетов по меткам `ready-for-agent` / `ready-for-human` / `wontfix`; `timeout-minutes: 15`, `concurrency` по номеру issue, права `contents: read` / `id-token: write` / `issues: write` / `pull-requests: read`, OIDC-шаг и `GH_TOKEN` как в `opencode.yml`;
+- `README.md` дополнен строкой в таблице воркфлоу и подразделом «Автотриаж обращений (`opencode-triage.yml`)»;
+- **осталось:** создать issue «тема и заметка к звонку» словами пользователя, разобрать его (`/oc` по скиллу `triage` и/или автотриаж), ответить на вопросы, `to-spec` → `to-tickets` (три сценария), подтвердить согласованный объём комментарием в исходном issue; проверить автотриаж на новом обращении и что готовые тикеты он пропускает.
 
 ## План по шагам
 
@@ -93,5 +99,5 @@
 
 ## Открытые вопросы
 
-- **Демо шага 2**: после мержа `opencode.yml` проверить в issue ответ на `/oc explain this issue` и прогон в Actions (комментарии должны идти от приложения OpenCode).
+- **Автотриаж (шаг 3)**: проверить `opencode-triage.yml` на свежем обращении, созданном вручную из интерфейса (issue, созданный токеном Actions или приложением, обычно не запускает `issues`-воркфлоу), и убедиться, что тикеты от `to-tickets` с метками `ready-for-agent`/`ready-for-human`/`wontfix` он пропускает.
 - **Авторевью (шаг 4)**: убедиться, что PR/комментарии от приложения OpenCode корректно проходят проверку доверия (`permission: none` у App — тогда для авторевью использовать CLI, как в эталоне).

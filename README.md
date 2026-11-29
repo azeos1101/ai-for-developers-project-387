@@ -140,6 +140,7 @@ mise run docker:smoke
 | [`check.yml`](.github/workflows/check.yml) | любой `push` и `pull_request` | проверки проекта: `mise run install` и `mise run check` (линтеры, rack-тесты, Playwright e2e, сверка сгенерированного) |
 | [`release-please.yml`](.github/workflows/release-please.yml) | `push` в `master` | release-PR с changelog и версией по Conventional Commits; слияние создаёт тег релиза |
 | [`opencode.yml`](.github/workflows/opencode.yml) | `issue_comment` и `pull_request_review_comment`, `types: [created]` | интерактивный агент: отвечает на команды доверенных участников в обсуждениях issue/PR и в построчных комментариях diff |
+| [`opencode-triage.yml`](.github/workflows/opencode-triage.yml) | `issues`, `types: [opened]` | автотриаж входящих обращений: первичный разбор по скиллу `triage`, уточняющие вопросы и метка триажа; код не меняется, PR не открывается |
 
 Отдельно работает служебный воркфлоу [`hexlet-check.yml`](.github/workflows/hexlet-check.yml) — автоматическая проверка Хекслета (сборка Docker-образа и ответ главной страницы) на каждый push/тег. Его нельзя редактировать, удалять и переименовывать.
 
@@ -154,6 +155,18 @@ mise run docker:smoke
 - **Ограничения:** `timeout-minutes: 20` у задания; `concurrency` — по одному прогону на номер issue/PR (`cancel-in-progress: false`). Остановка: **Cancel workflow** у текущего прогона, **Disable workflow** у будущих.
 - **Настройки агента в репозитории:** `opencode.json` с `"permission": { "external_directory": "deny" }` (на раннере некому отвечать на запрос доступа к файлам вне репозитория, иначе прогон висит до тайм-аута), субагенты `.opencode/agents/`, скиллы Покока `.agents/skills/`, настройки трекера `docs/agents/`.
 - **Результаты:** ответы агента — комментарии от имени приложения OpenCode, логи прогонов — во вкладке **Actions** репозитория.
+- **Подтверждено демо шага 2:** в issue [#1](https://github.com/azeos1101/ai-for-developers-project-387/issues/1) агент ответил на команду ([прогон 46290655709](https://github.com/azeos1101/ai-for-developers-project-387/actions/runs/46290655709) — `success`), а прогон на собственный комментарий `opencode-agent` получил статус `skipped` ([46290699116](https://github.com/azeos1101/ai-for-developers-project-387/actions/runs/46290699116)) — агент не отвечает сам себе.
+
+### Автотриаж обращений (`opencode-triage.yml`)
+
+- **Событие:** `issues` с `types: [opened]` — разбираются только что созданные issue. Событие не содержит команды, поэтому инструкция разбора задана в `prompt` воркфлоу.
+- **Назначение:** первичный разбор входящего обращения по правилам скилла `triage`: агент читает `AGENTS.md`, `GLOSSARY.md`, `docs/agents/triage-labels.md`, `docs/agents/issue-tracker.md` и `.agents/skills/triage/SKILL.md`, сверяет обращение с текущим кодом (`README.md`, `contract/main.tsp`, `lib/`, `frontend/src/`), задаёт уточняющие вопросы и выставляет метку `needs-info` или `needs-triage`. Код не меняется, PR не открывается — следующие шаги (`to-spec`, `to-tickets`) запускает человек командой `/oc`.
+- **Фильтры в `if`:** обращения ботов игнорируются; принимаются только доверенные авторы (`OWNER`, `MEMBER`, `COLLABORATOR`); тикеты, подготовленные скиллами, пропускаются по меткам `ready-for-agent`, `ready-for-human`, `wontfix` — mapping меток зафиксирован в [docs/agents/triage-labels.md](docs/agents/triage-labels.md).
+- **Модель:** `opencode/deepseek-v4.1-flash` — та же, что у интерактивного агента.
+- **Авторизация:** тот же OIDC-обмен, что в `opencode.yml` (шаг `Sign in to OpenCode`, единственный секрет — `OPENCODE_CLIENT_ID`), статического ключа модели в файле нет; `actions/checkout` выполнен с `persist-credentials: false`.
+- **Права задания:** `contents: read`, `id-token: write` (OIDC-токен), `issues: write` (правки меток триажа через `gh`), `pull-requests: read`; шаг с агентом получает `GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}`.
+- **Ограничения:** `timeout-minutes: 15` у задания; `concurrency` — по одному прогону на номер issue (`cancel-in-progress: false`). Остановка: **Cancel workflow** у текущего прогона, **Disable workflow** у будущих.
+- **Результаты:** комментарий-разбор от имени приложения OpenCode и метка триажа в issue; логи прогонов — во вкладке **Actions** репозитория.
 
 ---
 

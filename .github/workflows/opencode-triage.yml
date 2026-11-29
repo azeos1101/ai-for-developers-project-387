@@ -1,0 +1,122 @@
+name: opencode-triage
+
+# Автотриаж входящих обращений: каждое свежее issue (issues, types: [opened])
+# разбирает агент OpenCode по правилам скилла triage. Событие — не комментарий
+# с командой, поэтому инструкция задаётся в prompt воркфлоу. Результат —
+# комментарий-разбор от имени приложения и метка триажа; код не меняется,
+# pull request не открывается.
+on:
+  issues:
+    types: [opened]
+
+# Не более одного прогона на номер issue: новый запуск не отменяет
+# текущий, а ждёт своей очереди.
+concurrency:
+  group: opencode-triage-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Обращения ботов пропускаются; работают только доверенные авторы;
+    # тикеты, уже подготовленные скиллами (метки ready-for-agent /
+    # ready-for-human / wontfix из docs/agents/triage-labels.md), повторного
+    # разбора не требуют.
+    if: >-
+      github.event.issue.user.type != 'Bot' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.issue.author_association) &&
+      !contains(github.event.issue.labels.*.name, 'ready-for-agent') &&
+      !contains(github.event.issue.labels.*.name, 'ready-for-human') &&
+      !contains(github.event.issue.labels.*.name, 'wontfix')
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Стандартная авторизация OpenCode без статического ключа в репозитории:
+      # OIDC-токен GitHub Actions обменивается на временный OPENCODE_API_KEY
+      # в OpenCode Console. Единственный секрет репозитория — OPENCODE_CLIENT_ID
+      # (client id приложения), сам ключ в Secrets и в файлах не хранится.
+      # Тот же шаг, что в opencode.yml.
+      - name: Sign in to OpenCode
+        env:
+          AUDIENCE: https://opencode.ai/console
+          OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENCODE_CLIENT_ID:-}" ]; then
+            echo "::error::Секрет OPENCODE_CLIENT_ID не задан в настройках Actions репозитория"
+            exit 1
+          fi
+          oidc=$(curl -sS --fail --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r '.value')
+          if [ -z "$oidc" ] || [ "$oidc" = "null" ]; then
+            echo "::error::GitHub Actions не выдал OIDC-токен (проверьте разрешение id-token: write)"
+            exit 1
+          fi
+          token=$(curl -sS --fail -X POST https://opencode.ai/console/auth/oauth/token \
+            --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+            --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt" \
+            --data-urlencode "client_id=$OPENCODE_CLIENT_ID" \
+            --data-urlencode "subject_token=$oidc" | jq -r '.access_token')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::error::OpenCode Console не вернул access_token (проверьте OPENCODE_CLIENT_ID и установку приложения)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"
+
+      # GH_TOKEN нужен команде gh — ею агент правит метки триажа (токен
+      # GitHub App в оболочку агента не попадает). prompt задаёт инструкцию
+      # первичного разбора целиком.
+      - name: Run OpenCode Triage
+        uses: anomalyco/opencode/github@latest
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          model: opencode/deepseek-v4.1-flash
+          prompt: |
+            Проведи первичный триаж нового обращения — issue #${{ github.event.issue.number }}.
+
+            Сначала прочитай настройки проекта: AGENTS.md, GLOSSARY.md,
+            docs/agents/triage-labels.md, docs/agents/issue-tracker.md и
+            .agents/skills/triage/SKILL.md — разбор ведётся по его правилам,
+            состояниям и меткам этого репозитория.
+
+            Проверь, не подготовлена ли задача заранее: метки ready-for-agent,
+            ready-for-human или wontfix, либо структура тикета из to-tickets —
+            строки «Blocked by:» или «Part of #» в теле issue. Если да, повторный
+            триаж не проводи: ограничься коротким комментарием, что тикет уже
+            подготовлен и разбор не требуется.
+
+            Изучи текущее состояние приложения, чтобы разбор опирался на реальный
+            код и терминологию GLOSSARY.md: README.md, контракт contract/main.tsp,
+            серверный код lib/ и фронтенд frontend/src/. Проверь, не реализовано
+            ли запрошенное поведение уже — тогда это уже готовое решение, а не
+            новая задача.
+
+            Дай краткий структурированный разбор обращения: какая потребность у
+            автора, что уже умеет приложение (со ссылками на код и маршруты API),
+            категория (bug или enhancement) и рекомендованное состояние. Задай
+            конкретные уточняющие вопросы о недостающих условиях — по основному
+            сценарию, негативному сценарию (отказ, ошибки 409/422), соседнему
+            сценарию, поведение которого должно сохраниться, валидации полей,
+            контракту API (contract/main.tsp) и интерфейсу. Оформление разбора —
+            по шаблону Triage Notes из скилла triage: что уже выяснено и что
+            нужно от автора; вопросы конкретные, не «пришлите подробности».
+
+            Выставь подходящую метку триажа командой gh issue edit:
+            needs-info, если данных не хватает, иначе needs-triage — по mapping
+            из docs/agents/triage-labels.md. Комментарий разбора начни с пометки
+            «This was generated by AI during triage».
+
+            В конце предложи следующий шаг: автор отвечает на вопросы, после
+            чего в этом issue можно позвать агента командой /oc для запуска
+            скиллов to-spec и to-tickets. Код не меняй, pull request не открывай.
