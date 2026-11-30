@@ -217,6 +217,32 @@ test('пустые поля: подсказки по правилам контр
   await expect(page.getByText('Введите email (не короче 3 символов)')).toHaveCount(0)
 })
 
+test('лимиты темы и заметки: подсказки после trim, запрос не уходит', async ({ request, page }) => {
+  const days = await getDays(request)
+
+  await page.goto(confirmUrl(days[2].date, '12:00'))
+  await expect(confirmHeading(page)).toBeVisible()
+  await page.getByLabel('Имя').fill('Гость лимитов')
+  await page.getByLabel('Email').fill('limits@example.com')
+
+  // Пробелы по краям не считаются: 121 символ темы и 501 заметки после trim — превышение.
+  await page.getByLabel('Тема разговора').fill(`  ${'т'.repeat(121)}  `)
+  await page.getByLabel('Заметка').fill(`  ${'з'.repeat(501)}  `)
+  await page.getByRole('button', { name: 'Подтвердить запись' }).click()
+
+  await expect(page.getByText('Тема не длиннее 120 символов')).toBeVisible()
+  await expect(page.getByText('Заметка не длиннее 500 символов')).toBeVisible()
+  // Клиентская ошибка — запрос на сервер не уходил: остались на экране, баннеров нет.
+  expect(page.url()).toContain('/booking/confirm')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+
+  // После первой отправки подсказки перепроверяются на вводе: ровно 120/500 после trim — валидно.
+  await page.getByLabel('Тема разговора').fill(`  ${'т'.repeat(120)}  `)
+  await expect(page.getByText('Тема не длиннее 120 символов')).toHaveCount(0)
+  await page.getByLabel('Заметка').fill(`  ${'з'.repeat(500)}  `)
+  await expect(page.getByText('Заметка не длиннее 500 символов')).toHaveCount(0)
+})
+
 test('422 от сервера: баннер спецификации, остаёмся на экране, имя и email сохранены', async ({
   page,
 }) => {

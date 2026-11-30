@@ -162,10 +162,10 @@ function ConfirmPage() {
 
     const created = response.data
     if (created !== undefined && created !== null) {
-      // 201: экран успеха; непустые тему и заметку передаём состоянием навигации.
+      // 201: экран успеха; тему и заметку берём из ответа сервера — он источник истины.
       navigate(
         `/booking/success?type=${selectedType.id}&date=${dateParam}&start=${encodeURIComponent(startParam)}`,
-        { state: { topic, note } },
+        { state: { topic: created.topic, note: created.note } },
       )
     } else if (response.response?.status === 422) {
       setBanner(VALIDATION_BANNER)
@@ -260,7 +260,6 @@ function ConfirmPage() {
         <input
           className="confirm-form__field"
           id="booking-topic"
-          maxLength={TOPIC_MAX_LENGTH}
           value={form.topic}
           onChange={updateField('topic')}
           aria-invalid={errors.topic !== undefined ? 'true' : undefined}
@@ -279,7 +278,6 @@ function ConfirmPage() {
           className="confirm-form__field"
           id="booking-note"
           rows={4}
-          maxLength={NOTE_MAX_LENGTH}
           value={form.note}
           onChange={updateField('note')}
           aria-invalid={errors.note !== undefined ? 'true' : undefined}
