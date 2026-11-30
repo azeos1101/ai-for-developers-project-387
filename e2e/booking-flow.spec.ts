@@ -227,7 +227,10 @@ test('пустые поля: подсказки по правилам контр
   await expect(page.getByText(/^Заметка:/)).toHaveCount(0)
 })
 
-test('лимиты темы и заметки: подсказки после trim, запрос не уходит', async ({ request, page }) => {
+test('лимиты темы и заметки: maxLength не обрезает ввод, подсказки после trim', async ({
+  request,
+  page,
+}) => {
   const days = await getDays(request)
 
   await page.goto(confirmUrl(days[2].date, '12:00'))
@@ -235,9 +238,20 @@ test('лимиты темы и заметки: подсказки после tri
   await page.getByLabel('Имя').fill('Гость лимитов')
   await page.getByLabel('Email').fill('limits@example.com')
 
-  // Пробелы по краям не считаются: 121 символ темы и 501 заметки после trim — превышение.
-  await page.getByLabel('Тема разговора').fill(`  ${'т'.repeat(121)}  `)
-  await page.getByLabel('Заметка').fill(`  ${'з'.repeat(501)}  `)
+  const topicInput = page.getByLabel('Тема разговора')
+  const noteInput = page.getByLabel('Заметка')
+
+  // Обычный ввод сверх лимита не обрезается браузером: без maxLength в поле остаются все
+  // 121/501 символ, поэтому клиентская проверка после trim достижима (REVIEW.md §7).
+  const topicOver = 'т'.repeat(121)
+  const noteOver = 'з'.repeat(501)
+  await topicInput.fill(topicOver)
+  await noteInput.fill(noteOver)
+  await expect(topicInput).toHaveValue(topicOver)
+  await expect(noteInput).toHaveValue(noteOver)
+  expect((await topicInput.inputValue()).length).toBe(121)
+  expect((await noteInput.inputValue()).length).toBe(501)
+
   await page.getByRole('button', { name: 'Подтвердить запись' }).click()
 
   await expect(page.getByText('Тема не длиннее 120 символов')).toBeVisible()
@@ -246,10 +260,17 @@ test('лимиты темы и заметки: подсказки после tri
   expect(page.url()).toContain('/booking/confirm')
   await expect(page.getByRole('alert')).toHaveCount(0)
 
-  // После первой отправки подсказки перепроверяются на вводе: ровно 120/500 после trim — валидно.
-  await page.getByLabel('Тема разговора').fill(`  ${'т'.repeat(120)}  `)
+  // Ровно 120/500 после trim с пробелами по краям валидно. Пробелы не обрезаются браузером,
+  // поэтому значение сохраняется целиком (124/504 символа), а лимит считается после trim.
+  const topicOk = `  ${'т'.repeat(120)}  `
+  const noteOk = `  ${'з'.repeat(500)}  `
+  await topicInput.fill(topicOk)
+  await noteInput.fill(noteOk)
+  await expect(topicInput).toHaveValue(topicOk)
+  await expect(noteInput).toHaveValue(noteOk)
+  expect((await topicInput.inputValue()).length).toBe(124)
+  expect((await noteInput.inputValue()).length).toBe(504)
   await expect(page.getByText('Тема не длиннее 120 символов')).toHaveCount(0)
-  await page.getByLabel('Заметка').fill(`  ${'з'.repeat(500)}  `)
   await expect(page.getByText('Заметка не длиннее 500 символов')).toHaveCount(0)
 })
 
