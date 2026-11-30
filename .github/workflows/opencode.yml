@@ -33,7 +33,7 @@ jobs:
     # Больше, чем timeout-minutes шага с агентом: при таймауте агента шаг
     # завершится первым и сохранит классификацию timeout, а время останется
     # на джобу report.
-    timeout-minutes: 22
+    timeout-minutes: 40
     # Комментарии ботов пропускаются — агент не отвечает сам себе; работают
     # только доверенные авторы; pull_request_review_comment из чужого fork
     # не запускается и не получает ключ модели; вызов — только по команде
@@ -63,6 +63,7 @@ jobs:
       auth_outcome: ${{ steps.auth.outcome }}
       mise_outcome: ${{ steps.mise.outcome }}
       agent_outcome: ${{ steps.agent.outcome }}
+      agent_started_at: ${{ steps.agent_timer.outputs.started_at }}
     steps:
       # Бюджет PR проверяется ДО вызова модели: до Sign in, до mise и до
       # Run OpenCode (все они пропущены при blocked=true). Для обычных issues
@@ -89,7 +90,7 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          head_sha=$(gh pr view "$TARGET_NUMBER" --json headRefOid --jq .headRefOid)
+          head_sha=$(gh pr view "$TARGET_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
           # Все прогоны этого воркфлоу с именем «opencode #<PR> …», кроме
           # пропущенных (фильтр by if) и текущего; сумма run_attempt учитывает
           # обычные запуски, падения, отмены, таймауты и Re-run. Плюс попытки
@@ -167,6 +168,11 @@ jobs:
         if: steps.budget.outputs.blocked != 'true'
         uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
 
+      - name: Record agent start timestamp
+        id: agent_timer
+        if: steps.budget.outputs.blocked != 'true'
+        run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
       # Агент действует правами GitHub App OpenCode; GH_TOKEN нужен скиллам
       # to-spec/to-tickets и implement-spec для публикации спецификации,
       # тикетов и PR командой gh (токен приложения в оболочку агента не
@@ -176,7 +182,7 @@ jobs:
         id: agent
         if: steps.budget.outputs.blocked != 'true'
         uses: anomalyco/opencode/github@latest
-        timeout-minutes: 18
+        timeout-minutes: 35
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
@@ -208,6 +214,8 @@ jobs:
       AUTH_OUTCOME: ${{ needs.opencode.outputs.auth_outcome }}
       MISE_OUTCOME: ${{ needs.opencode.outputs.mise_outcome }}
       AGENT_OUTCOME: ${{ needs.opencode.outputs.agent_outcome }}
+      AGENT_STARTED_AT: ${{ needs.opencode.outputs.agent_started_at }}
+      AGENT_TIMEOUT_MINUTES: "35"
       JOB_RESULT: ${{ needs.opencode.result }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
     steps:
@@ -236,6 +244,12 @@ jobs:
             reason=infra
           elif [ "$AGENT_OUTCOME" = "cancelled" ] || [ "$JOB_RESULT" = "cancelled" ]; then
             reason=timeout
+          elif [ "$AGENT_OUTCOME" = "failure" ] && [ -n "${AGENT_STARTED_AT:-}" ]; then
+            elapsed=$(( $(date +%s) - AGENT_STARTED_AT ))
+            threshold=$(( AGENT_TIMEOUT_MINUTES * 60 - 30 ))
+            if [ "$elapsed" -ge "$threshold" ]; then
+              reason=timeout
+            fi
           fi
           {
             echo "## Статус: нужен человек"
@@ -261,7 +275,7 @@ jobs:
             echo
             echo "Автоматический цикл исправлений не запускается — следующее действие выбирает человек."
           } > /tmp/opencode-report.md
-          gh issue comment "$TARGET_NUMBER" --body-file /tmp/opencode-report.md
+          gh issue comment "$TARGET_NUMBER" -R "$GITHUB_REPOSITORY" --body-file /tmp/opencode-report.md
           # При исчерпании бюджета прогон должен быть явно красным: модель не
           # вызывалась, задача не выполнена.
           if [ "$reason" = "limit_exhausted" ]; then
