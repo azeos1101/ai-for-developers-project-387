@@ -236,6 +236,24 @@ mise run docker:smoke
 | [`coder`](.opencode/agents/coder.md) | внесение и проверка правок кода: сначала падающий тест (TDD), при смене API contract-first, завершение только зелёным `mise run check` | `mode: all`; `edit` и `write` — `allow`; `bash`: `"*": allow` с явными `deny` на `git push --force*`, `git push -f*`, `git reset --hard*`, `git clean -fd*`, `gh pr merge*`, `gh repo delete*` | `opencode-fix.yml` (`/fix`) — шаг `Run OpenCode` с `agent: coder` |
 | [`advisor`](.opencode/agents/advisor.md) | совет сильной модели при тупике (одна и та же ошибка проверки дважды) или по архитектурному вопросу | `mode: subagent`; правка файлов запрещена, из shell только `git diff *` и `git log *` | вызывается агентом реализации по правилам `AGENTS.md`, не воркфлоу |
 
+### Проектные скиллы (`.agents/skills/`, `.claude/skills/`) — «Что дальше» п. 5
+
+Повторяющиеся сценарии работы репозитория вынесены в три проектных скилла: исходник — `.agents/skills/<имя>/SKILL.md`, а `.claude/skills/<имя>` — относительный симлинк `../../.agents/skills/<имя>` (единый исходник для OpenCode и Claude Code). **Model-invoked** скиллы агент подхватывает сам по `description`; **user-invoked** (`disable-model-invocation: true`) вызывает только человек по имени — так он не тратит постоянный контекст. Структуру, frontmatter, режимы вызова и симлинки проверяет `test/project_skills_test.rb`.
+
+| Скилл | Режим вызова | Содержание и переиспользование |
+|---|---|---|
+| `contract-change` | model-invoked | contract-first чеклист любой правки API: `contract/main.tsp` → `mise run generate` (без ручных правок `openapi/`, `frontend/src/sdk/`, `generated/ruby-sinatra/`) → `lib/app.rb` + use-case/store по TDD (rack-test + `Committee`) → UI на сгенерированном SDK + Playwright e2e → зелёный `mise run check` |
+| `pr-review-cycle` | user-invoked (`disable-model-invocation: true`) | цикл доведения PR: шаблон `.github/pull_request_template.md`, критерии `REVIEW.md`, разбор комментария `opencode-review` и правки через `/fix`, общий бюджет `MAX_PR_RUNS=3` для `/oc` и `/fix`, артефакт `browser-verify-<head SHA>` на финальном head, регресс-защита (правило в `REVIEW.md` + тест), решение о мерже — за человеком |
+| `audit-triage` | model-invoked | разбор прогона регулярного аудита: пять состояний `lib/audit_classifier.rb` (`no_data` / `clean` / `existing_open` / `regression` / `new_finding`), маркер `Audit key: [audit:<id>]`, обязательные `previous_issue` + `fixing_pr` при регрессии, `unverified_open_issues` при `no_data` и обязательный блок статусов `app_metrics` / `error_collector` / `search_console` в `.audit-reports/agent-output.md`; **переиспользуется воркфлоу**: `prompt` шага `Run OpenCode Audit` в `opencode-audit.yml` явно ссылается на `.agents/skills/audit-triage/SKILL.md`, оставаясь самодостаточным |
+
+**Итог раздела «Что дальше» (`docs/assignment.md`) — все 5 пунктов выполнены:**
+
+1. **Регрессия ≠ отсутствие данных ✅** — `lib/audit_classifier.rb` с пятью состояниями и шагами `Classify audit findings` / `Collect external signals` в `opencode-audit.yml` (подробнее — выше в разделе «Регулярный аудит»).
+2. **Воркфлоу разделены по сценариям, у каждого своя команда `mentions` ✅** — `/explain` (`opencode-explain.yml`), `/fix` (`opencode-fix.yml`) рядом с общей `/oc` (`opencode.yml`), отдельно автотриаж (`opencode-triage.yml`) и авторевью (`opencode-review.yml`).
+3. **Внешние данные для регулярного анализа ✅** — `GET /api/metrics`, коллектор ошибок и Search Console собирает шаг `Collect external signals` (`script/collect_external_signals.rb` + `lib/external_signals.rb`), находки объединяются с классификацией по `[audit:<id>]`.
+4. **Кастомные агенты с разными правами ✅** — `reader`/`review` только читают, `coder` правит с запретом разрушительных команд, `advisor` — субагент-советник (см. «Кастомные агенты» выше, проверяет `test/agents_config_test.rb`).
+5. **Скиллы вынесены и переиспользуются ✅** — три проектных скилла выше: `contract-change` и `audit-triage` ловятся агентом автоматически, `pr-review-cycle` задаёт командный цикл PR, `audit-triage` подключён к `opencode-audit.yml`.
+
 ### Выводы и самооценка работы с GitHub-агентом
 
 - **Узким местом в CI чаще оказывается окружение, а не модель.** Первые два запуска `implement-spec` упёрлись в таймаут не из-за `deepseek-v4.1-flash`, а из-за запуска `rackup` через обёртку `mise run run` в `e2e/playwright.config.ts`: после завершения тестов осиротевшая Puma держала открытым stdout-пайп, и каждая команда вида `playwright test | tail` висела 10 минут. Замена на `exec bundle exec rackup` сократила весь цикл реализации трёх тикетов (`#4–#6`) до ~9 минут.

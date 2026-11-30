@@ -71,6 +71,14 @@
 - 2-й ручной прогон ([46437740247](https://github.com/azeos1101/ai-for-developers-project-387/actions/runs/46437740247), `success`): загрузил полный артефакт `audit-report-46437740247` (`lighthouse.report.html/json`, `summary.json`, `agent-output.md`), подтвердил актуальность `#9` и не создал дубликата;
 - `README.md` дополнен ссылками на прогоны аудита, `#9` и разделом «Выводы и самооценка работы с GitHub-агентом».
 
+## «Что дальше» (assignment.md) — все 5 пунктов выполнены ✅ (2026-11-30)
+
+- ✅ **п. 1. Повторное появление исправленной проблемы ≠ отсутствие данных:** `lib/audit_classifier.rb` различает пять состояний (`no_data` / `clean` / `existing_open` / `regression` / `new_finding`), регрессия ссылается на прежний issue и исправляющий PR, `no_data` перечисляет непроверенные открытые задачи; покрыто `test/audit_classifier_test.rb`, встроено в `opencode-audit.yml`.
+- ✅ **п. 2. Воркфлоу разделены по сценариям со своими `mentions`:** `/explain` (`opencode-explain.yml`), `/fix` (`opencode-fix.yml`) рядом с `/oc` (`opencode.yml`), отдельные автотриаж (`opencode-triage.yml`) и авторевью (`opencode-review.yml`); общий бюджет `MAX_PR_RUNS=3` и группа `concurrency` у пишущих.
+- ✅ **п. 3. Внешние данные для регулярного анализа:** шаг `Collect external signals` (`script/collect_external_signals.rb` + `lib/external_signals.rb`) — метрики `GET /api/metrics` (маршрут в контракте), коллектор ошибок и Search Console; статусы трёх источников обязательны в `.audit-reports/agent-output.md`.
+- ✅ **п. 4. Кастомные агенты с разными правами:** `reader` и `review` read-only, `coder` правит с явным запретом разрушительных команд, `advisor` — read-only субагент; привязку к воркфлоу проверяет `test/agents_config_test.rb`.
+- ✅ **п. 5. Повторяющиеся сценарии вынесены в скиллы и переиспользуются:** проектные `contract-change` (model-invoked), `pr-review-cycle` (user-invoked) и `audit-triage` (model-invoked) в `.agents/skills/` с относительными симлинками `.claude/skills/`; `audit-triage` подключён к `prompt` шага `Run OpenCode Audit` в `opencode-audit.yml`, структуру проверяет `test/project_skills_test.rb`.
+
 ## План по шагам
 
 ### Шаг 1. Описание проекта и перенос в новый репозиторий
