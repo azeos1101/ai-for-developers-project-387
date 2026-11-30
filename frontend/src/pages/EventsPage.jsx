@@ -167,6 +167,12 @@ function EventsPage() {
               <p className="booking-card__type">
                 {booking.meeting_type_name} · {booking.duration} мин
               </p>
+              {booking.topic !== '' ? (
+                <p className="booking-card__topic">Тема: {booking.topic}</p>
+              ) : null}
+              {booking.note !== '' ? (
+                <p className="booking-card__note">Заметка: {booking.note}</p>
+              ) : null}
             </article>
           ))
         )}

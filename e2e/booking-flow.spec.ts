@@ -141,6 +141,8 @@ test('полный путь гостя: слот → подтверждение 
 
   await page.getByLabel('Имя').fill('Demo User')
   await page.getByLabel('Email').fill('demo@example.com')
+  await page.getByLabel('Тема разговора').fill('Обсудить проект')
+  await page.getByLabel('Заметка').fill('Нужно подготовить смету')
 
   // Проверка блокировки кнопки детерминированна: route с continue задерживает прохождение
   // реального запроса (ответ отдаёт настоящий сервер, подмены нет) — в окне задержки
@@ -169,7 +171,9 @@ test('полный путь гостя: слот → подтверждение 
     new RegExp(`/booking/success\\?type=${TYPE_ID}&date=${day}&start=10(%3A|:)00$`),
   )
   await expect(page.getByText('Бронь подтверждена. До встречи!')).toBeVisible()
-  // Детали брони на экране успеха не показываем.
+  // Экран успеха показывает непустые тему и заметку, но не имя/email (спецификация #3, #5).
+  await expect(page.getByText('Тема: Обсудить проект')).toBeVisible()
+  await expect(page.getByText('Заметка: Нужно подготовить смету')).toBeVisible()
   await expect(page.getByText('Demo User')).toHaveCount(0)
 
   await page.getByRole('link', { name: 'Забронировать ещё' }).click()
@@ -182,7 +186,7 @@ test('полный путь гостя: слот → подтверждение 
   await expect(page.getByRole('button', { name: 'Продолжить' })).toBeDisabled()
 })
 
-test('пустые поля: подсказки по правилам контракта, запрос не уходит, перепроверка на вводе', async ({
+test('пустые поля: подсказки по правилам контракта, затем успех без темы и заметки', async ({
   request,
   page,
 }) => {
@@ -190,6 +194,10 @@ test('пустые поля: подсказки по правилам контр
 
   await page.goto(confirmUrl(days[2].date, '11:00'))
   await expect(confirmHeading(page)).toBeVisible()
+
+  // Тема и заметка необязательны: пустые значения не мешают отправке формы (спецификация #3).
+  await expect(page.getByLabel('Тема разговора')).toHaveValue('')
+  await expect(page.getByLabel('Заметка')).toHaveValue('')
 
   await page.getByRole('button', { name: 'Подтвердить запись' }).click()
 
@@ -207,6 +215,63 @@ test('пустые поля: подсказки по правилам контр
 
   await page.getByLabel('Email').fill('abc')
   await expect(page.getByText('Введите email (не короче 3 символов)')).toHaveCount(0)
+
+  // Тема и заметка необязательны: после исправления имени/email запись проходит, а экран
+  // успеха не показывает лишних блоков «Тема:»/«Заметка:» (спецификация #3, #5).
+  await page.getByRole('button', { name: 'Подтвердить запись' }).click()
+  await expect(page).toHaveURL(
+    new RegExp(`/booking/success\\?type=${TYPE_ID}&date=${days[2].date}&start=11(%3A|:)00$`),
+  )
+  await expect(page.getByText('Бронь подтверждена. До встречи!')).toBeVisible()
+  await expect(page.getByText(/^Тема:/)).toHaveCount(0)
+  await expect(page.getByText(/^Заметка:/)).toHaveCount(0)
+})
+
+test('лимиты темы и заметки: maxLength не обрезает ввод, подсказки после trim', async ({
+  request,
+  page,
+}) => {
+  const days = await getDays(request)
+
+  await page.goto(confirmUrl(days[2].date, '12:00'))
+  await expect(confirmHeading(page)).toBeVisible()
+  await page.getByLabel('Имя').fill('Гость лимитов')
+  await page.getByLabel('Email').fill('limits@example.com')
+
+  const topicInput = page.getByLabel('Тема разговора')
+  const noteInput = page.getByLabel('Заметка')
+
+  // Обычный ввод сверх лимита не обрезается браузером: без maxLength в поле остаются все
+  // 121/501 символ, поэтому клиентская проверка после trim достижима (REVIEW.md §7).
+  const topicOver = 'т'.repeat(121)
+  const noteOver = 'з'.repeat(501)
+  await topicInput.fill(topicOver)
+  await noteInput.fill(noteOver)
+  await expect(topicInput).toHaveValue(topicOver)
+  await expect(noteInput).toHaveValue(noteOver)
+  expect((await topicInput.inputValue()).length).toBe(121)
+  expect((await noteInput.inputValue()).length).toBe(501)
+
+  await page.getByRole('button', { name: 'Подтвердить запись' }).click()
+
+  await expect(page.getByText('Тема не длиннее 120 символов')).toBeVisible()
+  await expect(page.getByText('Заметка не длиннее 500 символов')).toBeVisible()
+  // Клиентская ошибка — запрос на сервер не уходил: остались на экране, баннеров нет.
+  expect(page.url()).toContain('/booking/confirm')
+  await expect(page.getByRole('alert')).toHaveCount(0)
+
+  // Ровно 120/500 после trim с пробелами по краям валидно. Пробелы не обрезаются браузером,
+  // поэтому значение сохраняется целиком (124/504 символа), а лимит считается после trim.
+  const topicOk = `  ${'т'.repeat(120)}  `
+  const noteOk = `  ${'з'.repeat(500)}  `
+  await topicInput.fill(topicOk)
+  await noteInput.fill(noteOk)
+  await expect(topicInput).toHaveValue(topicOk)
+  await expect(noteInput).toHaveValue(noteOk)
+  expect((await topicInput.inputValue()).length).toBe(124)
+  expect((await noteInput.inputValue()).length).toBe(504)
+  await expect(page.getByText('Тема не длиннее 120 символов')).toHaveCount(0)
+  await expect(page.getByText('Заметка не длиннее 500 символов')).toHaveCount(0)
 })
 
 test('422 от сервера: баннер спецификации, остаёмся на экране, имя и email сохранены', async ({
@@ -219,12 +284,18 @@ test('422 от сервера: баннер спецификации, остаё
 
   await page.getByLabel('Имя').fill('Гость 422')
   await page.getByLabel('Email').fill('guest-422@example.com')
+  await page.getByLabel('Тема разговора').fill('Тема 422')
+  await page.getByLabel('Заметка').fill('Заметка 422')
   await page.getByRole('button', { name: 'Подтвердить запись' }).click()
 
-  await expect(page.getByRole('alert')).toHaveText('Записаться на это время не получилось. Выберите другое время.')
+  await expect(page.getByRole('alert')).toHaveText(
+    'Записаться не получилось. Проверьте поля и выбранное время.',
+  )
   expect(page.url()).toContain('/booking/confirm')
   await expect(page.getByLabel('Имя')).toHaveValue('Гость 422')
   await expect(page.getByLabel('Email')).toHaveValue('guest-422@example.com')
+  await expect(page.getByLabel('Тема разговора')).toHaveValue('Тема 422')
+  await expect(page.getByLabel('Заметка')).toHaveValue('Заметка 422')
 })
 
 test('битые query-параметры подтверждения ведут на /booking', async ({ page }) => {

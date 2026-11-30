@@ -138,11 +138,15 @@ test('повторная запись на занятое время: банне
 
   await page.getByLabel('Имя').fill('Гость 409')
   await page.getByLabel('Email').fill('guest-409@example.com')
+  await page.getByLabel('Тема разговора').fill('Тема 409')
+  await page.getByLabel('Заметка').fill('Заметка 409')
   await page.getByRole('button', { name: 'Подтвердить запись' }).click()
 
-  // 409: остаёмся на экране, баннер про занятое время, введённые значения не потеряны.
+  // 409: остаёмся на экране, баннер про занятое время, все введённые значения не потеряны.
   await expect(page.getByRole('alert')).toHaveText('Это время уже занято. Выберите другое время.')
   expect(page.url()).toContain('/booking/confirm')
   await expect(page.getByLabel('Имя')).toHaveValue('Гость 409')
   await expect(page.getByLabel('Email')).toHaveValue('guest-409@example.com')
+  await expect(page.getByLabel('Тема разговора')).toHaveValue('Тема 409')
+  await expect(page.getByLabel('Заметка')).toHaveValue('Заметка 409')
 })

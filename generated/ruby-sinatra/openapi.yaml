@@ -286,6 +286,8 @@ components:
         duration: 156
         name: name
         email: email
+        topic: topic
+        note: note
         date: date
         start: start
         end: end
@@ -315,6 +317,14 @@ components:
           description: Email гостя
           minLength: 3
           type: string
+        topic:
+          description: "Тема разговора, указанная гостем (пустая строка, если не у\
+            казана)"
+          type: string
+        note:
+          description: "Заметка гостя (пустая строка, если не указана; переносы ст\
+            рок сохраняются)"
+          type: string
         date:
           description: "Дата слота, YYYY-MM-DD"
           pattern: "^\\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\\d|3[01])$"
@@ -340,7 +350,9 @@ components:
       - meeting_type_id
       - meeting_type_name
       - name
+      - note
       - start
+      - topic
       type: object
     BookingInput:
       description: Запрос на создание брони
@@ -348,6 +360,8 @@ components:
         meeting_type_id: meeting_type_id
         name: name
         email: email
+        topic: topic
+        note: note
         date: date
         start: start
       properties:
@@ -362,6 +376,16 @@ components:
         email:
           description: Email гостя
           minLength: 3
+          type: string
+        topic:
+          description: "Тема разговора (необязательно), не длиннее 120 символов по\
+            сле обрезки по краям"
+          maxLength: 120
+          type: string
+        note:
+          description: "Заметка (необязательно), не длиннее 500 символов после обр\
+            езки; переносы строк допустимы"
+          maxLength: 500
           type: string
         date:
           description: "Дата слота, YYYY-MM-DD"

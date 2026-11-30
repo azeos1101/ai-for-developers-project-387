@@ -444,3 +444,16 @@ a {
   font-size: 17px;
   font-weight: 600;
 }
+
+/* Экран успеха (спецификация #3, тикет #5): тема и заметка гостя, заметка с переносами строк. */
+.success-detail--note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* Карточка предстоящей брони (спецификация #3, тикет #6): заметка целиком,
+   с переносами строк и переносом длинных строк. */
+.booking-card__note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -11,16 +11,21 @@ import { dayCaption, parseDateKey, dateKey, SERVICE_TIMEZONE_LABEL } from '../li
 // Клиентские проверки — ровно правила контракта (name ≥ 1, email ≥ 3, значения не тримятся),
 // подсказки из спецификации; проверка при submit, после первой отправки изменённые поля
 // перепроверяются на вводе. Кнопка блокируется на время запроса (user story 14). При отказе
-// остаёмся на экране с баннером спецификации, имя и email сохранены; нигде они не персистятся
-// — уход с экрана очищает форму (user story 15). Баннер 409 «время занято» — тикет #26,
-// авто-возврата на страницу записи нет. К API — только через сгенерированный SDK.
+// остаёмся на экране с баннером спецификации, имя, email, тема и заметка сохранены; нигде они
+// не персистятся — уход с экрана очищает форму (user story 15). Баннер 409 «время занято» —
+// тикет #26, авто-возврата на страницу записи нет. Необязательные тема и заметка — спецификация
+// #3, тикет #5. К API — только через сгенерированный SDK.
 
 // Клиентские проверки — ровно правила контракта; ничего сверх не выдумываем.
 const NAME_ERROR = 'Введите имя'
 const EMAIL_ERROR = 'Введите email (не короче 3 символов)'
+const TOPIC_MAX_LENGTH = 120
+const NOTE_MAX_LENGTH = 500
+const TOPIC_ERROR = 'Тема не длиннее 120 символов'
+const NOTE_ERROR = 'Заметка не длиннее 500 символов'
 
-// Баннеры фиксированы спецификацией #19; серверный message гостю не показываем.
-const VALIDATION_BANNER = 'Записаться на это время не получилось. Выберите другое время.'
+// Баннеры: 409/422 фиксированы спецификацией #3; серверный message гостю не показываем.
+const VALIDATION_BANNER = 'Записаться не получилось. Проверьте поля и выбранное время.'
 const CONFLICT_BANNER = 'Это время уже занято. Выберите другое время.'
 const NETWORK_BANNER = 'Не удалось отправить запись. Попробуйте ещё раз.'
 
@@ -55,15 +60,22 @@ function slotInterval(/** @type {string} */ start, /** @type {number} */ duratio
   return `${start} - ${endHour}:${endMinute}`
 }
 
-/** @param {{ name: string, email: string }} values */
+/** @param {{ name: string, email: string, topic: string, note: string }} values */
 function validateFields(values) {
-  /** @type {Partial<Record<'name' | 'email', string>>} */
+  /** @type {Partial<Record<'name' | 'email' | 'topic' | 'note', string>>} */
   const errors = {}
   if (values.name.length < 1) {
     errors.name = NAME_ERROR
   }
   if (values.email.length < 3) {
     errors.email = EMAIL_ERROR
+  }
+  // Лимиты темы и заметки — после обрезки по краям, строка из пробелов пустая (спецификация #3).
+  if (values.topic.trim().length > TOPIC_MAX_LENGTH) {
+    errors.topic = TOPIC_ERROR
+  }
+  if (values.note.trim().length > NOTE_MAX_LENGTH) {
+    errors.note = NOTE_ERROR
   }
   return errors
 }
@@ -76,10 +88,12 @@ function ConfirmPage() {
   const startParam = searchParams.get('start')
 
   const [types, setTypes] = useState(/** @type {MeetingType[] | null} */ (null))
-  const [form, setForm] = useState({ name: '', email: '' })
+  const [form, setForm] = useState({ name: '', email: '', topic: '', note: '' })
   const [banner, setBanner] = useState(/** @type {string | null} */ (null))
   const [submitting, setSubmitting] = useState(false)
-  const [errors, setErrors] = useState(/** @type {Partial<Record<'name' | 'email', string>>} */ ({}))
+  const [errors, setErrors] = useState(
+    /** @type {Partial<Record<'name' | 'email' | 'topic' | 'note', string>>} */ ({}),
+  )
   // После первой отправки изменённые поля перепроверяются на вводе (спецификация #19).
   const [everSubmitted, setEverSubmitted] = useState(false)
 
@@ -102,7 +116,7 @@ function ConfirmPage() {
     return <Navigate to={`/booking${keepType}${keepDate}`} replace />
   }
 
-  /** @param {'name' | 'email'} field */
+  /** @param {'name' | 'email' | 'topic' | 'note'} field */
   function updateField(field) {
     return (/** @type {{ target: { value: string } }} */ event) => {
       const nextForm = { ...form, [field]: event.target.value }
@@ -130,11 +144,16 @@ function ConfirmPage() {
     setSubmitting(true)
     setBanner(null)
 
+    // Обрезка по краям — та же нормализация, что и на сервере (сервер остаётся истиной).
+    const topic = form.topic.trim()
+    const note = form.note.trim()
     const response = await apiCreateBooking({
       body: {
         meeting_type_id: selectedType.id,
         name: form.name,
         email: form.email,
+        topic,
+        note,
         date: dateParam,
         start: startParam,
       },
@@ -143,14 +162,15 @@ function ConfirmPage() {
 
     const created = response.data
     if (created !== undefined && created !== null) {
-      // 201: экран успеха; детали брони там не показываем.
+      // 201: экран успеха; тему и заметку берём из ответа сервера — он источник истины.
       navigate(
         `/booking/success?type=${selectedType.id}&date=${dateParam}&start=${encodeURIComponent(startParam)}`,
+        { state: { topic: created.topic, note: created.note } },
       )
     } else if (response.response?.status === 422) {
       setBanner(VALIDATION_BANNER)
     } else if (response.response?.status === 409) {
-      // Конфликт слота (тикет #26): остаёмся на экране, имя и email сохранены,
+      // Конфликт слота (тикет #26): остаёмся на экране, все поля сохранены,
       // авто-возврата нет — гость сам выбирает другое время.
       setBanner(CONFLICT_BANNER)
     } else {
@@ -231,6 +251,41 @@ function ConfirmPage() {
         {errors.email !== undefined ? (
           <p className="confirm-form__error" id="booking-email-error">
             {errors.email}
+          </p>
+        ) : null}
+
+        <label className="confirm-form__label" htmlFor="booking-topic">
+          Тема разговора
+        </label>
+        <input
+          className="confirm-form__field"
+          id="booking-topic"
+          value={form.topic}
+          onChange={updateField('topic')}
+          aria-invalid={errors.topic !== undefined ? 'true' : undefined}
+          aria-describedby={errors.topic !== undefined ? 'booking-topic-error' : undefined}
+        />
+        {errors.topic !== undefined ? (
+          <p className="confirm-form__error" id="booking-topic-error">
+            {errors.topic}
+          </p>
+        ) : null}
+
+        <label className="confirm-form__label" htmlFor="booking-note">
+          Заметка
+        </label>
+        <textarea
+          className="confirm-form__field"
+          id="booking-note"
+          rows={4}
+          value={form.note}
+          onChange={updateField('note')}
+          aria-invalid={errors.note !== undefined ? 'true' : undefined}
+          aria-describedby={errors.note !== undefined ? 'booking-note-error' : undefined}
+        />
+        {errors.note !== undefined ? (
+          <p className="confirm-form__error" id="booking-note-error">
+            {errors.note}
           </p>
         ) : null}
 
