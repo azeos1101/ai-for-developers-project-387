@@ -194,7 +194,10 @@ jobs:
       # Агент действует правами GitHub App OpenCode; GH_TOKEN нужен командам gh
       # и шагам проверки (токен приложения в оболочку агента не попадает).
       # Таймаут шага меньше таймаута джобы — при зависании агент снимается как
-      # timeout, а джоба успевает отдать отчёт report.
+      # timeout, а джоба успевает отдать отчёт report. Агент — кастомный coder
+      # (.opencode/agents/coder.md): правки и запуск mise разрешены, но
+      # разрушительные команды (git push --force, git reset --hard,
+      # gh pr merge) запрещены явно — мерж и история остаются человеку.
       - name: Run OpenCode
         id: agent
         if: steps.budget.outputs.blocked != 'true'
@@ -204,6 +207,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           model: opencode/deepseek-v4.1-flash
+          agent: coder
           mentions: "/fix"
           prompt: |
             Сделай точечную правку кода в ответ на комментарий с командой /fix.

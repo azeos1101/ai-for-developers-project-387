@@ -89,11 +89,15 @@ jobs:
 
       # jdx/mise-action не ставится: для чтения кода и объяснений инструмент
       # проекта не нужен. GH_TOKEN с правами записи шагу не передаётся —
-      # агенту нечем менять репозиторий, только читать его и diff.
+      # агенту нечем менять репозиторий, только читать его и diff. Агент —
+      # кастомный read-only reader (.opencode/agents/reader.md): edit/write
+      # запрещены, из shell только read-only git и gh, поэтому права на
+      # запись воркфлоу агенту не нужны даже при отказе фильтра if.
       - name: Run OpenCode
         uses: anomalyco/opencode/github@latest
         with:
           model: opencode/deepseek-v4.1-flash
+          agent: reader
           mentions: "/explain"
           prompt: |
             Дай подробный разбор и объяснение в ответ на комментарий с командой

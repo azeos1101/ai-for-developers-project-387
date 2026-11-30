@@ -34,6 +34,10 @@ API проектируется контрактом: `contract/main.tsp` (TypeSp
 
 В OpenCode скиллы набора вызываются просьбой по имени («Запусти скилл wayfinder») или ссылкой `@.agents/skills/<имя>/SKILL.md`.
 
+### Кастомные агенты
+
+`.opencode/agents/` — кастомные агенты OpenCode с разными правами: `reader` (только чтение и объяснения, агент `/explain` в `opencode-explain.yml`), `review` (ревью текущего diff, `--agent review` в `opencode-review.yml`), `coder` (правка кода: сначала падающий тест, зелёный `mise run check` до готовности, агент `/fix` в `opencode-fix.yml`), `advisor` (read-only субагент-советник). Права и привязку проверяет `test/agents_config_test.rb`.
+
 ### Issue tracker
 
 Задачи ведутся в GitHub Issues репозитория `azeos1101/ai-for-developers-project-387` (через `gh` CLI). См. `docs/agents/issue-tracker.md`. Материалы 1-го проекта — только как внешние ссылки: карта решений [#1](https://github.com/azeos1101/ai-for-developers-project-386/issues/1) и спецификация [#19](https://github.com/azeos1101/ai-for-developers-project-386/issues/19) в `azeos1101/ai-for-developers-project-386` (релиз `v1.0.0`).
