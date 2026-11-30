@@ -444,3 +444,9 @@ a {
   font-size: 17px;
   font-weight: 600;
 }
+
+/* Экран успеха (спецификация #3, тикет #5): тема и заметка гостя, заметка с переносами строк. */
+.success-detail--note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

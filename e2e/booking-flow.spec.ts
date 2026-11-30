@@ -141,6 +141,8 @@ test('полный путь гостя: слот → подтверждение 
 
   await page.getByLabel('Имя').fill('Demo User')
   await page.getByLabel('Email').fill('demo@example.com')
+  await page.getByLabel('Тема разговора').fill('Обсудить проект')
+  await page.getByLabel('Заметка').fill('Нужно подготовить смету')
 
   // Проверка блокировки кнопки детерминированна: route с continue задерживает прохождение
   // реального запроса (ответ отдаёт настоящий сервер, подмены нет) — в окне задержки
@@ -169,7 +171,9 @@ test('полный путь гостя: слот → подтверждение 
     new RegExp(`/booking/success\\?type=${TYPE_ID}&date=${day}&start=10(%3A|:)00$`),
   )
   await expect(page.getByText('Бронь подтверждена. До встречи!')).toBeVisible()
-  // Детали брони на экране успеха не показываем.
+  // Экран успеха показывает непустые тему и заметку, но не имя/email (спецификация #3, #5).
+  await expect(page.getByText('Тема: Обсудить проект')).toBeVisible()
+  await expect(page.getByText('Заметка: Нужно подготовить смету')).toBeVisible()
   await expect(page.getByText('Demo User')).toHaveCount(0)
 
   await page.getByRole('link', { name: 'Забронировать ещё' }).click()
@@ -190,6 +194,10 @@ test('пустые поля: подсказки по правилам контр
 
   await page.goto(confirmUrl(days[2].date, '11:00'))
   await expect(confirmHeading(page)).toBeVisible()
+
+  // Тема и заметка необязательны: пустые значения не мешают отправке формы (спецификация #3).
+  await expect(page.getByLabel('Тема разговора')).toHaveValue('')
+  await expect(page.getByLabel('Заметка')).toHaveValue('')
 
   await page.getByRole('button', { name: 'Подтвердить запись' }).click()
 
@@ -219,12 +227,18 @@ test('422 от сервера: баннер спецификации, остаё
 
   await page.getByLabel('Имя').fill('Гость 422')
   await page.getByLabel('Email').fill('guest-422@example.com')
+  await page.getByLabel('Тема разговора').fill('Тема 422')
+  await page.getByLabel('Заметка').fill('Заметка 422')
   await page.getByRole('button', { name: 'Подтвердить запись' }).click()
 
-  await expect(page.getByRole('alert')).toHaveText('Записаться на это время не получилось. Выберите другое время.')
+  await expect(page.getByRole('alert')).toHaveText(
+    'Записаться не получилось. Проверьте поля и выбранное время.',
+  )
   expect(page.url()).toContain('/booking/confirm')
   await expect(page.getByLabel('Имя')).toHaveValue('Гость 422')
   await expect(page.getByLabel('Email')).toHaveValue('guest-422@example.com')
+  await expect(page.getByLabel('Тема разговора')).toHaveValue('Тема 422')
+  await expect(page.getByLabel('Заметка')).toHaveValue('Заметка 422')
 })
 
 test('битые query-параметры подтверждения ведут на /booking', async ({ page }) => {
