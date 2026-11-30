@@ -1,0 +1,324 @@
+name: opencode-fix
+
+# run-name с номером issue/PR нужен, чтобы общий бюджет правок PR надёжно
+# считался по истории Actions (по имени прогона и run_attempt), а не по тексту
+# комментариев: opencode.yml считает прогоны с префиксом «opencode #<N> »,
+# этот воркфлоу — с префиксом «opencode-fix #<N> ».
+run-name: "opencode-fix #${{ github.event.issue.number || github.event.pull_request.number }} (${{ github.event_name }})"
+
+# Сценарий точечных правок кода: агент отзывается на команду /fix доверенных
+# участников в обсуждениях issue/PR (issue_comment) и в построчных комментариях
+# diff (pull_request_review_comment). types: [created] — правка комментария не
+# вызывает агента повторно. Ответы появляются от имени приложения OpenCode.
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+# ОБЩАЯ группа блокировки правок с opencode.yml: прогоны /oc и /fix на одном
+# issue/PR не работают параллельно на одной ветке, а ждут своей очереди.
+concurrency:
+  group: opencode-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+env:
+  # Предел запусков правок на один PR — общий для двух пишущих воркфлоу
+  # (opencode.yml и opencode-fix.yml): каждое допущенное обращение человека
+  # (/oc, /opencode или /fix) расходует попытку; Re-run, отмена и таймаут тоже.
+  # Счётчик — история прогонов обоих воркфлоу и run_attempt: токен агента её
+  # переписать не может. Чередование /oc и /fix лимит не обходит.
+  MAX_PR_RUNS: "3"
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    # Больше, чем timeout-minutes шага с агентом: при таймауте агента шаг
+    # завершится первым и сохранит классификацию timeout, а время останется
+    # на джобу report.
+    timeout-minutes: 40
+    # Комментарии ботов пропускаются — агент не отвечает сам себе; работают
+    # только доверенные авторы; pull_request_review_comment из чужого fork
+    # не запускается и не получает ключ модели; вызов — только по команде
+    # /fix в тексте комментария.
+    if: >-
+      github.event.comment.user.type != 'Bot' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      (github.event_name != 'pull_request_review_comment' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      contains(github.event.comment.body, '/fix')
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+      pull-requests: read
+      # Чтение истории прогонов обоих пишущих воркфлоу (Actions API) и
+      # run_attempt — источник счётчика общего бюджета, недоступный агенту
+      # для перезаписи.
+      actions: read
+    outputs:
+      is_pr: ${{ steps.budget.outputs.is_pr }}
+      target_number: ${{ steps.budget.outputs.target_number }}
+      head_sha: ${{ steps.budget.outputs.head_sha }}
+      used_attempts: ${{ steps.budget.outputs.used_attempts }}
+      max_pr_runs: ${{ steps.budget.outputs.max_pr_runs }}
+      failure_reason: ${{ steps.budget.outputs.failure_reason }}
+      blocked: ${{ steps.budget.outputs.blocked }}
+      auth_outcome: ${{ steps.auth.outcome }}
+      mise_outcome: ${{ steps.mise.outcome }}
+      agent_outcome: ${{ steps.agent.outcome }}
+      agent_started_at: ${{ steps.agent_timer.outputs.started_at }}
+    steps:
+      # Бюджет PR проверяется ДО вызова модели: до checkout, до Sign in, до
+      # mise и до Run OpenCode (все они пропущены при blocked=true). Для
+      # обычных issues (не PR) блокировки нет.
+      - name: Check PR run budget (before model call)
+        id: budget
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_PR: ${{ github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null }}
+          TARGET_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+          RUN_ID: ${{ github.run_id }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        run: |
+          set -euo pipefail
+          {
+            echo "is_pr=$IS_PR"
+            echo "target_number=$TARGET_NUMBER"
+            echo "max_pr_runs=$MAX_PR_RUNS"
+          } >> "$GITHUB_OUTPUT"
+          if [ "$IS_PR" != "true" ]; then
+            {
+              echo "blocked=false"
+              echo "used_attempts=0"
+            } >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          head_sha=$(gh pr view "$TARGET_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
+          # Общий бюджет правок: сумма run_attempt по прогонам обоих пишущих
+          # воркфлоу — opencode.yml (run-name «opencode #<PR> …») и этого
+          # воркфлоу (run-name «opencode-fix #<PR> …»), кроме пропущенных
+          # (фильтр by if) и текущего прогона; плюс попытки текущего прогона
+          # до текущей (run_attempt - 1). Счёт учитывает обычные запуски,
+          # падения, отмены, таймауты и Re-run. Если воркфлоу ещё ни разу не
+          # запускался, Actions API может вернуть ошибку (404) — вклад такого
+          # воркфлоу равен нулю, это безопасный фоллбэк.
+          attempts() {
+            local workflow="$1" prefix="$2" runs
+            runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow}/runs?per_page=100" 2>/dev/null) || runs=""
+            if [ -z "$runs" ]; then
+              echo 0
+            else
+              printf '%s\n' "$runs" | jq -s --arg prefix "$prefix" --argjson run_id "$RUN_ID" '
+                [ .[] .workflow_runs[]
+                  | select((.display_title // "") | startswith($prefix))
+                  | select(.conclusion != "skipped")
+                  | select(.id != $run_id)
+                  | .run_attempt ] | add // 0'
+            fi
+          }
+          prior=$(attempts "opencode.yml" "opencode #${TARGET_NUMBER} ")
+          prior=$((prior + $(attempts "opencode-fix.yml" "opencode-fix #${TARGET_NUMBER} ")))
+          prior=$((prior + RUN_ATTEMPT - 1))
+          {
+            echo "head_sha=$head_sha"
+            if [ "$prior" -ge "$MAX_PR_RUNS" ]; then
+              echo "blocked=true"
+              echo "failure_reason=limit_exhausted"
+              echo "used_attempts=$prior"
+            else
+              echo "blocked=false"
+              echo "used_attempts=$((prior + 1))"
+            fi
+          } >> "$GITHUB_OUTPUT"
+          if [ "$prior" -ge "$MAX_PR_RUNS" ]; then
+            echo "::warning::Бюджет PR #$TARGET_NUMBER исчерпан: попыток $prior из $MAX_PR_RUNS (opencode и opencode-fix суммарно), модель не вызывается"
+          else
+            echo "Бюджет PR #$TARGET_NUMBER: попытка $((prior + 1)) из $MAX_PR_RUNS (opencode и opencode-fix суммарно)"
+          fi
+
+      - if: steps.budget.outputs.blocked != 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Стандартная авторизация OpenCode без статического ключа в репозитории:
+      # OIDC-токен GitHub Actions обменивается на временный OPENCODE_API_KEY
+      # в OpenCode Console. Единственный секрет репозитория — OPENCODE_CLIENT_ID
+      # (client id приложения), сам ключ в Secrets и в файлах не хранится.
+      # Падение этого шага джоба report классифицирует как infra.
+      - name: Sign in to OpenCode
+        id: auth
+        if: steps.budget.outputs.blocked != 'true'
+        env:
+          AUDIENCE: https://opencode.ai/console
+          OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENCODE_CLIENT_ID:-}" ]; then
+            echo "::error::Секрет OPENCODE_CLIENT_ID не задан в настройках Actions репозитория"
+            exit 1
+          fi
+          oidc=$(curl -sS --fail --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r '.value')
+          if [ -z "$oidc" ] || [ "$oidc" = "null" ]; then
+            echo "::error::GitHub Actions не выдал OIDC-токен (проверьте разрешение id-token: write)"
+            exit 1
+          fi
+          token=$(curl -sS --fail -X POST https://opencode.ai/console/auth/oauth/token \
+            --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+            --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt" \
+            --data-urlencode "client_id=$OPENCODE_CLIENT_ID" \
+            --data-urlencode "subject_token=$oidc" | jq -r '.access_token')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::error::OpenCode Console не вернул access_token (проверьте OPENCODE_CLIENT_ID и установку приложения)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"
+
+      # Инструмент проекта на раннере: агенту нужны mise run generate и
+      # mise run check — точечная правка не считается сделанной, пока
+      # полная проверка не зелёная.
+      - name: Set up mise
+        id: mise
+        if: steps.budget.outputs.blocked != 'true'
+        uses: jdx/mise-action@90f833d396d0cc3674b631d2d225e306476c303a # v5.2.10
+
+      - name: Record agent start timestamp
+        id: agent_timer
+        if: steps.budget.outputs.blocked != 'true'
+        run: echo "started_at=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+      # Агент действует правами GitHub App OpenCode; GH_TOKEN нужен командам gh
+      # и шагам проверки (токен приложения в оболочку агента не попадает).
+      # Таймаут шага меньше таймаута джобы — при зависании агент снимается как
+      # timeout, а джоба успевает отдать отчёт report.
+      - name: Run OpenCode
+        id: agent
+        if: steps.budget.outputs.blocked != 'true'
+        uses: anomalyco/opencode/github@latest
+        timeout-minutes: 35
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          model: opencode/deepseek-v4.1-flash
+          mentions: "/fix"
+          prompt: |
+            Сделай точечную правку кода в ответ на комментарий с командой /fix.
+
+            Правка ровно по сути комментария: в pull_request_review_comment
+            комментарий адресует конкретную строку diff, в issue_comment —
+            issue или обсуждение PR целиком. Не расширяй объём: только запрошенное.
+
+            Сначала упади тестом, потом чини (TDD): добавь или обнови тест,
+            который воспроизводит проблему, убедись, что он падает на текущем
+            коде, затем внеси минимальную правку, пока тест не пройдёт.
+            Юнит/интеграционные проверки — minitest + rack-test через
+            HTTP-интерфейс приложения, поведение страниц — Playwright e2e.
+
+            При смене API — contract-first: сначала правь contract/main.tsp
+            и запусти mise run generate, затем серверный код; openapi/,
+            frontend/src/sdk/ и generated/ruby-sinatra/ руками не правь.
+
+            Обязательное условие готовности: mise run check зелёный (линтеры,
+            rack-тесты, Playwright e2e, сверка сгенерированного). Коммить
+            только полностью зелёную правку, ожидаемое значение в тесте бери
+            из требования README.md.
+
+            Не трогай .github/workflows/hexlet-check.yml.
+
+  # Отчёт публикует отдельная джоба БЕЗ модели: у неё есть время после
+  # остановки агента, она не расходует бюджет и не разжигает цикл исправлений.
+  # Причина завершения: limit_exhausted / infra / timeout / agent_failed.
+  report:
+    needs: [fix]
+    if: >-
+      always() &&
+      needs.fix.result != 'skipped' &&
+      (needs.fix.outputs.blocked == 'true' || needs.fix.result != 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      TARGET_NUMBER: ${{ needs.fix.outputs.target_number }}
+      IS_PR: ${{ needs.fix.outputs.is_pr }}
+      HEAD_SHA: ${{ needs.fix.outputs.head_sha }}
+      USED_ATTEMPTS: ${{ needs.fix.outputs.used_attempts }}
+      MAX_PR_RUNS: ${{ needs.fix.outputs.max_pr_runs }}
+      BLOCKED: ${{ needs.fix.outputs.blocked }}
+      AUTH_OUTCOME: ${{ needs.fix.outputs.auth_outcome }}
+      MISE_OUTCOME: ${{ needs.fix.outputs.mise_outcome }}
+      AGENT_OUTCOME: ${{ needs.fix.outputs.agent_outcome }}
+      AGENT_STARTED_AT: ${{ needs.fix.outputs.agent_started_at }}
+      AGENT_TIMEOUT_MINUTES: "35"
+      JOB_RESULT: ${{ needs.fix.result }}
+      RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+    steps:
+      - name: Publish failure report
+        run: |
+          set -euo pipefail
+          # Событие отсечено фильтром (джоба skipped) — отчёт не нужен.
+          if [ "$JOB_RESULT" = "skipped" ] && [ "$BLOCKED" != "true" ]; then
+            echo "Событие отфильтровано, отчёт не публикуется"
+            exit 0
+          fi
+          if [ -z "${TARGET_NUMBER:-}" ]; then
+            echo "::error::В outputs джобы fix нет номера issue/PR — проверьте шаг budget"
+            exit 1
+          fi
+          reason=agent_failed
+          if [ "$BLOCKED" = "true" ]; then
+            reason=limit_exhausted
+          elif [ "$AUTH_OUTCOME" = "failure" ] || [ "$MISE_OUTCOME" = "failure" ]; then
+            reason=infra
+          elif { [ -z "$AUTH_OUTCOME" ] || [ "$AUTH_OUTCOME" = "skipped" ]; } \
+            && { [ -z "$MISE_OUTCOME" ] || [ "$MISE_OUTCOME" = "skipped" ]; } \
+            && { [ -z "$AGENT_OUTCOME" ] || [ "$AGENT_OUTCOME" = "skipped" ]; } \
+            && [ "$JOB_RESULT" != "cancelled" ]; then
+            # упала подготовка до шага агента (checkout и т.п.)
+            reason=infra
+          elif [ "$AGENT_OUTCOME" = "cancelled" ] || [ "$JOB_RESULT" = "cancelled" ]; then
+            reason=timeout
+          elif [ "$AGENT_OUTCOME" = "failure" ] && [ -n "${AGENT_STARTED_AT:-}" ]; then
+            elapsed=$(( $(date +%s) - AGENT_STARTED_AT ))
+            threshold=$(( AGENT_TIMEOUT_MINUTES * 60 - 30 ))
+            if [ "$elapsed" -ge "$threshold" ]; then
+              reason=timeout
+            fi
+          fi
+          {
+            echo "## Статус: нужен человек"
+            echo
+            echo "Причина завершения: \`$reason\`"
+            if [ "$IS_PR" = "true" ]; then
+              echo
+              echo "Бюджет PR: использовано \`$USED_ATTEMPTS\` из \`$MAX_PR_RUNS\` допущенных запусков (общий счёт прогонов opencode и opencode-fix по истории Actions и run_attempt)."
+            fi
+            if [ -n "${HEAD_SHA:-}" ]; then
+              echo
+              echo "Head SHA: \`$HEAD_SHA\`"
+            fi
+            echo
+            echo "Логи прогона: $RUN_URL"
+            echo
+            case "$reason" in
+              limit_exhausted) echo "Общий лимит запусков правок на PR исчерпан, модель не вызывалась. Пересмотрите подход новой командой в новом PR или завершите правку самостоятельно." ;;
+              timeout) echo "Вызов агента превысил таймаут. Повторите команду /fix, если попыток бюджета осталось, либо проверьте логи и измените подход." ;;
+              infra) echo "Сбой подготовки окружения (авторизация OpenCode/mise/checkout) — ключ модели не использовался. Нужна проверка настроек Actions." ;;
+              *) echo "Агент завершился ошибкой. Разберите логи и передайте агенту новую команду или доделайте правку вручную." ;;
+            esac
+            echo
+            echo "Автоматический цикл исправлений не запускается — следующее действие выбирает человек."
+          } > /tmp/opencode-fix-report.md
+          gh issue comment "$TARGET_NUMBER" -R "$GITHUB_REPOSITORY" --body-file /tmp/opencode-fix-report.md
+          # При исчерпании бюджета прогон должен быть явно красным: модель не
+          # вызывалась, задача не выполнена.
+          if [ "$reason" = "limit_exhausted" ]; then
+            echo "::error::Общий бюджет запусков правок на PR исчерпан (limit_exhausted)"
+            exit 1
+          fi

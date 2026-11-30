@@ -8,6 +8,19 @@ run-name: "opencode #${{ github.event.issue.number || github.event.pull_request.
 # в обсуждениях issue/PR (issue_comment) и в построчных комментариях diff
 # (pull_request_review_comment). types: [created] — правка комментария не
 # вызывает агента повторно. Ответы появляются от имени приложения OpenCode.
+#
+# Интерактивные сценарии разделены по командам — у каждой свои `mentions`,
+# prompt, права и отношение к бюджету правок PR:
+#   /opencode, /oc — этот файл (opencode.yml): общие задачи и скиллы
+#                    репозитория (to-spec, to-tickets, implement-spec),
+#                    правки кода и pull request;
+#   /explain       — opencode-explain.yml: read-only разбор и объяснения,
+#                    код не меняется, бюджет PR не расходуется;
+#   /fix           — opencode-fix.yml: точечные правки кода по комментарию
+#                    (сначала падающий тест, при смене API — contract-first);
+#                    общий с этим воркфлоу бюджет MAX_PR_RUNS и группа
+#                    блокировки opencode-<номер>, чтобы /oc и /fix не
+#                    конфликтовали на одной ветке и не обходили лимит.
 on:
   issue_comment:
     types: [created]
@@ -21,10 +34,12 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  # Предел запусков на один PR (шаг 4): каждое допущенное обращение человека
-  # (/oc в обсуждении или в diff) расходует попытку; Re-run, отмена и таймаут
-  # тоже. Счётчик — история прогонов этого воркфлоу и run_attempt: токен агента
-  # её переписать не может. Новый PR получает новый бюджет.
+  # Предел запусков правок на один PR (шаг 4) — общий для двух пишущих
+  # воркфлоу, opencode.yml и opencode-fix.yml: каждое допущенное обращение
+  # человека (/opencode или /oc в обсуждении или в diff, либо /fix) расходует
+  # попытку; Re-run, отмена и таймаут тоже. Счётчик — история прогонов обоих
+  # воркфлоу и run_attempt: токен агента её переписать не может, поэтому
+  # чередование /oc и /fix лимит не обходит. Новый PR получает новый бюджет.
   MAX_PR_RUNS: "3"
 
 jobs:
@@ -91,17 +106,31 @@ jobs:
             exit 0
           fi
           head_sha=$(gh pr view "$TARGET_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
-          # Все прогоны этого воркфлоу с именем «opencode #<PR> …», кроме
-          # пропущенных (фильтр by if) и текущего; сумма run_attempt учитывает
-          # обычные запуски, падения, отмены, таймауты и Re-run. Плюс попытки
-          # текущего прогона до текущей (run_attempt - 1).
-          prior=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/opencode.yml/runs?per_page=100" \
-            | jq -s --arg prefix "opencode #${TARGET_NUMBER} " --argjson run_id "$RUN_ID" '
+          # Общий бюджет правок PR: сумма run_attempt по прогонам обоих
+          # пишущих воркфлоу — этого (run-name «opencode #<PR> …») и
+          # opencode-fix.yml (run-name «opencode-fix #<PR> …»), чтобы
+          # чередование /oc и /fix не обходило MAX_PR_RUNS. Кроме пропущенных
+          # (фильтр by if) и текущего прогона; плюс попытки текущего прогона
+          # до текущей (run_attempt - 1). Счёт учитывает обычные запуски,
+          # падения, отмены, таймауты и Re-run. Если воркфлоу ещё ни разу не
+          # запускался, Actions API может вернуть ошибку (404) — вклад такого
+          # воркфлоу равен нулю, это безопасный фоллбэк.
+          attempts() {
+            local workflow="$1" prefix="$2" runs
+            runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow}/runs?per_page=100" 2>/dev/null) || runs=""
+            if [ -z "$runs" ]; then
+              echo 0
+            else
+              printf '%s\n' "$runs" | jq -s --arg prefix "$prefix" --argjson run_id "$RUN_ID" '
                 [ .[] .workflow_runs[]
                   | select((.display_title // "") | startswith($prefix))
                   | select(.conclusion != "skipped")
                   | select(.id != $run_id)
-                  | .run_attempt ] | add // 0')
+                  | .run_attempt ] | add // 0'
+            fi
+          }
+          prior=$(attempts "opencode.yml" "opencode #${TARGET_NUMBER} ")
+          prior=$((prior + $(attempts "opencode-fix.yml" "opencode-fix #${TARGET_NUMBER} ")))
           prior=$((prior + RUN_ATTEMPT - 1))
           {
             echo "head_sha=$head_sha"
@@ -115,9 +144,9 @@ jobs:
             fi
           } >> "$GITHUB_OUTPUT"
           if [ "$prior" -ge "$MAX_PR_RUNS" ]; then
-            echo "::warning::Бюджет PR #$TARGET_NUMBER исчерпан: попыток $prior из $MAX_PR_RUNS, модель не вызывается"
+            echo "::warning::Бюджет PR #$TARGET_NUMBER исчерпан: попыток $prior из $MAX_PR_RUNS (opencode и opencode-fix суммарно), модель не вызывается"
           else
-            echo "Бюджет PR #$TARGET_NUMBER: попытка $((prior + 1)) из $MAX_PR_RUNS"
+            echo "Бюджет PR #$TARGET_NUMBER: попытка $((prior + 1)) из $MAX_PR_RUNS (opencode и opencode-fix суммарно)"
           fi
 
       - if: steps.budget.outputs.blocked != 'true'
@@ -257,7 +286,7 @@ jobs:
             echo "Причина завершения: \`$reason\`"
             if [ "$IS_PR" = "true" ]; then
               echo
-              echo "Бюджет PR: использовано \`$USED_ATTEMPTS\` из \`$MAX_PR_RUNS\` допущенных запусков (счёт по истории прогонов этого воркфлоу и run_attempt)."
+              echo "Бюджет PR: использовано \`$USED_ATTEMPTS\` из \`$MAX_PR_RUNS\` допущенных запусков (общий счёт прогонов opencode и opencode-fix по истории Actions и run_attempt)."
             fi
             if [ -n "${HEAD_SHA:-}" ]; then
               echo

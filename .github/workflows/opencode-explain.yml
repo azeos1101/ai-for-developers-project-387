@@ -1,0 +1,116 @@
+name: opencode-explain
+
+# run-name с номером issue/PR нужен для различения прогонов сценария в
+# истории Actions. Разбор read-only и не расходует бюджет правок PR
+# (MAX_PR_RUNS у opencode.yml и opencode-fix.yml), поэтому счётчик
+# допущенных запусков на PR этому воркфлоу не нужен.
+run-name: "opencode-explain #${{ github.event.issue.number || github.event.pull_request.number }} (${{ github.event_name }})"
+
+# Сценарий разбора и объяснений: агент отзывается на команду /explain
+# доверенных участников в обсуждениях issue/PR (issue_comment) и в
+# построчных комментариях diff (pull_request_review_comment).
+# types: [created] — правка комментария не вызывает агента повторно.
+# Ответы появляются от имени приложения OpenCode.
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+
+# Не более одного прогона на номер issue/PR: новый запуск не отменяет
+# текущий, а ждёт своей очереди. Группа собственная, отдельно от блокировки
+# правок opencode-<номер> (opencode.yml и opencode-fix.yml): чтение кода и
+# объяснения не конфликтуют с записью, разбор не должен ждать очереди на правку.
+concurrency:
+  group: opencode-explain-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  explain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Комментарии ботов пропускаются — агент не отвечает сам себе; работают
+    # только доверенные авторы; pull_request_review_comment из чужого fork
+    # не запускается и не получает ключ модели; вызов — только по команде
+    # /explain в тексте комментария.
+    if: >-
+      github.event.comment.user.type != 'Bot' &&
+      contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association) &&
+      (github.event_name != 'pull_request_review_comment' ||
+      github.event.pull_request.head.repo.full_name == github.repository) &&
+      contains(github.event.comment.body, '/explain')
+    # Минимальные read-only права: агент читает репозиторий, issue/PR и diff,
+    # ничего не записывает — комментарий ответа публикует приложение OpenCode.
+    permissions:
+      contents: read
+      id-token: write
+      issues: read
+      pull-requests: read
+    steps:
+      # persist-credentials: false — агент работает правами GitHub App,
+      # креды GITHUB_TOKEN в git config не нужны (тот же шаг, что в opencode.yml).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Стандартная авторизация OpenCode без статического ключа в репозитории:
+      # OIDC-токен GitHub Actions обменивается на временный OPENCODE_API_KEY
+      # в OpenCode Console. Единственный секрет репозитория — OPENCODE_CLIENT_ID
+      # (client id приложения), сам ключ в Secrets и в файлах не хранится.
+      # Тот же шаг, что в opencode.yml.
+      - name: Sign in to OpenCode
+        env:
+          AUDIENCE: https://opencode.ai/console
+          OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENCODE_CLIENT_ID:-}" ]; then
+            echo "::error::Секрет OPENCODE_CLIENT_ID не задан в настройках Actions репозитория"
+            exit 1
+          fi
+          oidc=$(curl -sS --fail --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r '.value')
+          if [ -z "$oidc" ] || [ "$oidc" = "null" ]; then
+            echo "::error::GitHub Actions не выдал OIDC-токен (проверьте разрешение id-token: write)"
+            exit 1
+          fi
+          token=$(curl -sS --fail -X POST https://opencode.ai/console/auth/oauth/token \
+            --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+            --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt" \
+            --data-urlencode "client_id=$OPENCODE_CLIENT_ID" \
+            --data-urlencode "subject_token=$oidc" | jq -r '.access_token')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::error::OpenCode Console не вернул access_token (проверьте OPENCODE_CLIENT_ID и установку приложения)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"
+
+      # jdx/mise-action не ставится: для чтения кода и объяснений инструмент
+      # проекта не нужен. GH_TOKEN с правами записи шагу не передаётся —
+      # агенту нечем менять репозиторий, только читать его и diff.
+      - name: Run OpenCode
+        uses: anomalyco/opencode/github@latest
+        with:
+          model: opencode/deepseek-v4.1-flash
+          mentions: "/explain"
+          prompt: |
+            Дай подробный разбор и объяснение в ответ на комментарий с командой
+            /explain — ничего в репозитории не меняй.
+
+            Читай только: код репозитория, diff того же pull request (для
+            pull_request_review_comment — строку комментария и окружающий код),
+            текст и обсуждение issue/PR. Для контекста используй README.md,
+            AGENTS.md, GLOSSARY.md, REVIEW.md, contract/main.tsp, docs/adr/
+            и код lib/ и frontend/src/.
+
+            Объясни, почему код и поведение устроены именно так: покажи цепочку
+            логики по конкретным файлам, строкам и маршрутам API, назови причины
+            таких решений и их связь с требованиями (README.md, GLOSSARY.md,
+            docs/adr/), укажи соседние сценарии и ограничения, которые правка
+            такого места затронула бы.
+
+            Ограничения сценария: не изменяй ни один файл, не создавай коммитов,
+            не открывай pull request, не правь метки и код — ответ только
+            поясняющий комментарий.
