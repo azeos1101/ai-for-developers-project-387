@@ -152,6 +152,9 @@ test('гость записывается от главной, владелец 
 
   await expect(page).toHaveURL(/\/booking\/success/)
   await expect(page.getByText('Бронь подтверждена. До встречи!')).toBeVisible()
+  // Тема и заметка не заполнялись — экран успеха не показывает новых блоков (спецификация #3, #5).
+  await expect(page.getByText(/^Тема:/)).toHaveCount(0)
+  await expect(page.getByText(/^Заметка:/)).toHaveCount(0)
 
   // 5. Переход по шапке на «Предстоящие события» — карточка созданной брони со всеми полями.
   await page.getByRole('link', { name: 'Предстоящие события', exact: true }).click()

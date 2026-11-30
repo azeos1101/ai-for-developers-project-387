@@ -186,7 +186,7 @@ test('полный путь гостя: слот → подтверждение 
   await expect(page.getByRole('button', { name: 'Продолжить' })).toBeDisabled()
 })
 
-test('пустые поля: подсказки по правилам контракта, запрос не уходит, перепроверка на вводе', async ({
+test('пустые поля: подсказки по правилам контракта, затем успех без темы и заметки', async ({
   request,
   page,
 }) => {
@@ -215,6 +215,16 @@ test('пустые поля: подсказки по правилам контр
 
   await page.getByLabel('Email').fill('abc')
   await expect(page.getByText('Введите email (не короче 3 символов)')).toHaveCount(0)
+
+  // Тема и заметка необязательны: после исправления имени/email запись проходит, а экран
+  // успеха не показывает лишних блоков «Тема:»/«Заметка:» (спецификация #3, #5).
+  await page.getByRole('button', { name: 'Подтвердить запись' }).click()
+  await expect(page).toHaveURL(
+    new RegExp(`/booking/success\\?type=${TYPE_ID}&date=${days[2].date}&start=11(%3A|:)00$`),
+  )
+  await expect(page.getByText('Бронь подтверждена. До встречи!')).toBeVisible()
+  await expect(page.getByText(/^Тема:/)).toHaveCount(0)
+  await expect(page.getByText(/^Заметка:/)).toHaveCount(0)
 })
 
 test('лимиты темы и заметки: подсказки после trim, запрос не уходит', async ({ request, page }) => {
