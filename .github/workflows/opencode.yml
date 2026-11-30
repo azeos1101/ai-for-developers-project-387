@@ -202,7 +202,7 @@ jobs:
     timeout-minutes: 5
     permissions:
       issues: write
-      pull-requests: read
+      pull-requests: write
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       TARGET_NUMBER: ${{ needs.opencode.outputs.target_number }}
