@@ -7,7 +7,13 @@ name: opencode-audit
 # тому же аудиту. События schedule и workflow_dispatch в одном файле: расписание
 # не чаще одного запуска в сутки, поле timezone задаёт часовой пояс явно
 # (17 6 * * * Europe/Moscow = 06:17 по Москве). Учебный режим mode=training
-# отдаёт подготовленную находку с явной пометкой, когда реальных проблем нет.
+# отдаёт подготовленную находку с явной пометкой, когда реальных проблем нет,
+# а mode=unavailable имитирует недоступный стенд и безопасно (не трогая его)
+# проверяет сценарий no_data. Перед агентом шаг Classify audit findings
+# прогоняет script/classify_audit.rb (lib/audit_classifier.rb): детерминированный
+# разбор из пяти состояний — no_data (данных нет), clean, existing_open,
+# regression (повтор находки, исправленной смерженным PR, со ссылкой на прежний
+# issue и PR) и new_finding; результат — .audit-reports/classification.json.
 #
 # У события нет комментария человека, поэтому инструкция агенту передаётся в
 # prompt. Отчёты пишутся в игнорируемый каталог .audit-reports/ (строка в
@@ -21,13 +27,14 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: 'Режим аудита: live (реальный Lighthouse по APP_URL) или training (учебный отчёт с подготовленной находкой)'
+        description: 'Режим аудита: live (реальный Lighthouse по APP_URL), training (учебный отчёт с подготовленной находкой) или unavailable (имитация недоступного стенда — сценарий no_data без риска для живого)'
         required: false
         default: 'live'
         type: choice
         options:
           - live
           - training
+          - unavailable
 
 # Аудит — одна общая очередь: новый запуск не отменяет и не обгоняет текущий
 # (повторный прогон с теми же данными иначе наложил бы дубли findings).
@@ -41,13 +48,16 @@ jobs:
     # Аудит короткий: curl, Lighthouse и один разбор агента; длинный хвост
     # не копит очередь ежедневных прогонов.
     timeout-minutes: 15
-    # Ровно под фактические операции: чтение кода, OIDC-обмен за ключом модели
-    # и создание/поиск issue. Код правит не агент аудита, поэтому contents: write
-    # и pull-requests: write не выдаются вовсе.
+    # Ровно под фактические операции: чтение кода, OIDC-обмен за ключом модели,
+    # создание/поиск issue и чтение списка смерженных PR (`gh pr list --state merged`
+    # в шаге классификации — без этого права regression-сценарий не проверить).
+    # Код правит не агент аудита, поэтому contents: write и pull-requests: write
+    # не выдаются вовсе.
     permissions:
       contents: read
       id-token: write
       issues: write
+      pull-requests: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -67,6 +77,32 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p .audit-reports
+
+          if [ "$AUDIT_MODE" = "unavailable" ]; then
+            # Имитация недоступного стенда: APP_URL не опрашивается, живой стенд
+            # не получает лишней нагрузки. Отчёт как при реальном отказе
+            # (data_available: false), чтобы безопасно проверить сценарий no_data.
+            echo "Режим: $AUDIT_MODE; APP_URL=${APP_URL:-<не задан>}; HTTP-код: 503 (имитация)"
+            jq -n \
+              --arg url "${APP_URL:-}" \
+              --arg run_url "$RUN_URL" \
+              '{
+                url: $url,
+                run_url: $run_url,
+                mode: "unavailable",
+                training: false,
+                data_available: false,
+                status: "unavailable",
+                http_code: "503",
+                note: "[Имитация недоступного стенда] Данных нет: это НЕ подтверждает, что прошлые находки исправлены.",
+                scores: {},
+                findings: []
+              }' > .audit-reports/summary.json
+            echo "status=unavailable" >> "$GITHUB_OUTPUT"
+            echo "data_available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Режим unavailable: зафиксировано отсутствие данных (HTTP 503), а не отсутствие дефектов"
+            exit 0
+          fi
 
           # Код ответа стенда: 000 — соединение не установлено (таймаут, DNS,
           # refused), empty — переменная репозитория APP_URL не заполнена.
@@ -216,6 +252,28 @@ jobs:
           echo "status=available" >> "$GITHUB_OUTPUT"
           echo "data_available=true" >> "$GITHUB_OUTPUT"
 
+      # Детерминированный разбор исхода ДО агента (lib/audit_classifier.rb):
+      # пять состояний по маркеру [audit:<id>] в открытых и закрытых задачах.
+      # regression — находка вернулась после исправления: классификатор находит
+      # самый свежий закрытый issue и смерженный PR, который на него ссылается
+      # (`#<number>` в заголовке/теле или closingIssuesReferences). no_data
+      # отдельно перечисляет открытые задачи аудита как непроверенные: отсутствие
+      # данных ≠ «исправлено». Системный ruby раннера достаточен — классификатор
+      # использует только stdlib json, `bundle install` ему не нужен.
+      - name: Classify audit findings
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh issue list --state all --limit 100 \
+            --json number,title,state,url,closedAt,body > .audit-reports/issues.json
+          gh pr list --state merged --limit 100 \
+            --json number,title,url,mergedAt,body,closingIssuesReferences > .audit-reports/merged-prs.json
+          ruby script/classify_audit.rb \
+            .audit-reports/summary.json .audit-reports/issues.json .audit-reports/merged-prs.json \
+            > .audit-reports/classification.json
+          echo "Классификация: $(jq -r '.state + " -> " + .action' .audit-reports/classification.json)"
+
       # Стандартная авторизация OpenCode без статического ключа в репозитории:
       # OIDC-токен GitHub Actions обменивается на временный OPENCODE_API_KEY
       # в OpenCode Console. Единственный секрет репозитория — OPENCODE_CLIENT_ID
@@ -265,8 +323,11 @@ jobs:
           prompt: |
             Проведи разбор регулярного аудита стенда — прогон workflow `opencode-audit`.
 
-            Сначала прочитай `.audit-reports/summary.json` — это сводка проверки
-            (режим, доступность данных, оценки категорий и находки), а также
+            Сначала прочитай `.audit-reports/summary.json` — сводку проверки
+            (режим, доступность данных, оценки категорий и находки) — и
+            `.audit-reports/classification.json` — детерминированный разбор этой
+            сводки (`state` и `action` уже вычислены `lib/audit_classifier.rb`
+            по всем открытым и закрытым задачам аудита и смерженным PR), а также
             настройки проекта: `AGENTS.md` и `docs/agents/issue-tracker.md`
             (трекер, команды `gh` и правила оформления задач). Код репозитория
             НЕ меняй, коммиты и pull request НЕ создавай.
@@ -277,28 +338,45 @@ jobs:
             маркеру `[audit:<id>]` в заголовке или теле issue (проверяй и
             открытые, и закрытые задачи).
 
-            Разбери ровно один из трёх случаев.
+            Разбери ровно один из трёх случаев, сверяясь с `state` из
+            `.audit-reports/classification.json` (классификатор опирается на
+            тот же маркер `[audit:<id>]`, что и задачи аудита в трекере).
 
-            Случай 1. `data_available: false` — приложение недоступно или
-            отчёт не снят (`status: unavailable` или `lighthouse_error`).
-            Отдельно зафиксируй в выводе ОТСУТСТВИЕ ДАННЫХ: какая переменная или
-            HTTP-код зафиксированы. Такой прогон НЕ подтверждает, что прошлые
-            находки исправлены, новые issue по нему не создавай.
+            Случай 1. `state: no_data` (`data_available: false` в `summary.json`)
+            — приложение недоступно или отчёт не снят (`status: unavailable`,
+            `lighthouse_error` или учебный `mode: unavailable`). Отдельно
+            зафиксируй в выводе ОТСУТСТВИЕ ДАННЫХ: `reason` из классификации
+            (status и HTTP-код). Явно перечисли ВСЕ задачи из
+            `unverified_open_issues` (номер, заголовок, маркер `[audit:<id>]`,
+            ссылка) и укажи: эти открытые дефекты данным прогоном НЕ проверены,
+            отсутствие данных НЕ подтверждает их исправление. Новые issue по
+            такому прогону не создавай.
 
             Случай 2. `findings` непустой (в том числе `mode: training`) —
-            выбери одну главную (приоритетную) конкретную находку: самую
-            значимую по смыслу, стабильный ключ — её Lighthouse audit `id`
-            (например `meta-description` или `color-contrast`), по нему
-            дедупликация работает детерминированно.
+            разбирай главную находку строго по её `state` из классификации.
+            Стабильный ключ — Lighthouse audit `id` находки (например
+            `meta-description` или `color-contrast`), по нему дедупликация
+            работает детерминированно.
 
-            - Проверь, есть ли уже ОТКРЫТЫЙ issue по тому же `id` (маркер
-              `[audit:<id>]` в заголовке или теле).
-            - Если такой открытый issue найден и новых существенных сведений
-              нет — НЕ создавай дубликат и НЕ пиши одинаковый повторный
+            - `state: existing_open` (`action: skip_duplicate`) — ОТКРЫТЫЙ issue
+              из `existing_issue` (`#<number>`) уже есть и новых существенных
+              сведений нет: НЕ создавай дубликат и НЕ пиши одинаковый повторный
               комментарий. Ограничься выводом и записью в
               `.audit-reports/agent-output.md`: существующий issue `#N` актуален,
               дубликат не создан.
-            - Если открытого issue по этому `id` нет — создай ОДНУ задачу командой
+            - `state: regression` (`action: create_regression_issue`) — находка
+              ВЕРНУЛАСЬ после того, как `[audit:<id>]` уже закрывали: создай
+              ОДНУ задачу командой `gh issue create` с заголовком
+              `Аудит (<id>) [регрессия]: <краткое название>`. Тело ОБЯЗАТЕЛЬНО
+              ссылается на прежний закрытый issue `previous_issue.url`
+              (`#<number>`, закрыт `closed_at`) и на исправляющий PR
+              `fixing_pr.url` (`#<number>`, смержен `merged_at`) — без этих двух
+              ссылок регрессия не оформляется; если `fixing_pr: null`, укажи,
+              что прежний issue закрыли без PR. Добавь, что именно возобновилось
+              (`finding` из классификации), и обязательные поля новой находки
+              ниже.
+            - `state: new_finding` (`action: create_issue`) — задач по этому
+              `id` никогда не было: создай ОДНУ задачу командой
               `gh issue create` (тело — heredoc, по правилам
               `docs/agents/issue-tracker.md`). Заголовок: `Аудит (<id>): <краткое
               название>`; для `mode: training` добавь в заголовок явную пометку
@@ -315,11 +393,12 @@ jobs:
                 находка проходит через спецификацию и тикеты, а не правится
                 автоматически.
               Для `mode: training` отметь в теле, что задача учебная и не является
-              подтверждённым дефектом приложения. Если по тому же `[audit:<id>]`
-              ранее был ЗАКРЫТЫЙ issue — явно упомяни это как повторное появление
-              проблемы и свяжи новую задачу ссылкой на прежнюю.
+              подтверждённым дефектом приложения. Повторное появление уже
+              исправленной проблемы — это отдельный `state: regression` выше,
+              там обе ссылки (прежний issue и исправляющий PR) обязательны.
 
-            Случай 3. `findings` пустой при `data_available: true` — новых
+            Случай 3. `findings` пустой при `data_available: true`
+            (`state: clean`, `action: none`) — новых
             проблем не найдено. Issue не создавай, зафиксируй чистый результат
             и оценки категорий.
 
