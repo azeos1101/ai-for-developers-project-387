@@ -26,6 +26,8 @@ class BookingsCreateTest < Minitest::Test
     'duration' => 60,
     'name' => 'Анна Петрова',
     'email' => 'anna@example.com',
+    'topic' => '',
+    'note' => '',
     'start' => '10:00',
     'end' => '11:00'
   }.freeze

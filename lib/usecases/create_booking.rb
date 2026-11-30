@@ -14,10 +14,12 @@ module UseCases
   # Пересечение интервалов — :conflict (409): проверка и запись одной атомарной операцией
   # в Store под мьютексом, поэтому гонка параллельных запросов даёт ровно одну бронь.
   # Ответ — полная бронь: денормализованное meeting_type_name, end = start + длительность,
-  # created_at ISO 8601.
+  # created_at ISO 8601, тема и заметка гостя (спецификация #3, тикет #4).
   class CreateBooking
     VALIDATION_MESSAGE = 'Не удалось создать бронь. Проверьте поля и время.'
     CONFLICT_MESSAGE = 'Это время уже занято. Выберите другое время.'
+    TOPIC_MAX_LENGTH = 120
+    NOTE_MAX_LENGTH = 500
 
     def initialize(store:, now: Time.now)
       @store = store
@@ -25,25 +27,49 @@ module UseCases
     end
 
     def call(body)
-      input = parse_object(body)
-      return Failure.new(:validation, VALIDATION_MESSAGE) unless valid_fields?(input)
+      input = normalized_input(parse_object(body))
+      return validation_failure unless valid_fields?(input)
 
-      type = @store.meeting_types.find { |candidate| candidate[:id] == input['meeting_type_id'] }
-      return Failure.new(:validation, VALIDATION_MESSAGE) if type.nil?
+      plan = slot_plan(input)
+      return validation_failure if plan.nil?
 
-      day, start_time = slot_or_nil(input, type[:duration])
-      return Failure.new(:validation, VALIDATION_MESSAGE) if start_time.nil?
-
-      book_or_conflict(type, day, start_time, input)
+      book_or_conflict(*plan, input)
     end
 
     private
+
+    def validation_failure
+      Failure.new(:validation, VALIDATION_MESSAGE)
+    end
+
+    # Тип встречи и проверенный слот запроса: [type, day, start_time] или nil (validation).
+    def slot_plan(input)
+      type = @store.meeting_types.find { |candidate| candidate[:id] == input['meeting_type_id'] }
+      return nil if type.nil?
+
+      day, start_time = slot_or_nil(input, type[:duration])
+      return nil if start_time.nil?
+
+      [type, day, start_time]
+    end
 
     def parse_object(body)
       parsed = JSON.parse(body)
       parsed.is_a?(Hash) ? parsed : nil
     rescue JSON::ParserError
       nil
+    end
+
+    # Копия BookingInput с нормализованными topic/note; nil — если хеша нет или значение
+    # нестрогое/длиннее лимита. Отсутствие поля даёт пустую строку (спецификация #3).
+    def normalized_input(input)
+      return nil if input.nil?
+
+      topic, topic_valid = optional_text(input, 'topic', TOPIC_MAX_LENGTH)
+      note, note_valid = optional_text(input, 'note', NOTE_MAX_LENGTH)
+      return nil unless topic_valid && note_valid
+
+      input.merge('topic' => topic, 'note' => note)
     end
 
     # Формат полей BookingInput: обязательные строки правильной длины, meeting_type_id — слаг.
@@ -58,6 +84,22 @@ module UseCases
     # Значения не тримятся (решение контракта): « » валидно, считаем только длину.
     def string_of_length?(value, min_length)
       value.is_a?(String) && value.length >= min_length
+    end
+
+    # Необязательное текстовое поле темы/заметки: отсутствие — пустая строка, присутствующее
+    # значение обязано быть строкой (null, число, массив, объект — невалидно), строка
+    # обрезается по краям, лимит проверяется после обрезки. Внутренние переносы сохраняются.
+    # Возвращает [значение, признак валидности].
+    def optional_text(input, key, max_length)
+      return ['', true] unless input.key?(key)
+
+      value = input[key]
+      return [nil, false] unless value.is_a?(String)
+
+      stripped = value.strip
+      return [nil, false] if stripped.length > max_length
+
+      [stripped, true]
     end
 
     # Дата и старт запроса одним разбором: дата окна (SlotGrid::window_date) и старт на
@@ -100,7 +142,8 @@ module UseCases
 
       @store.add_booking_if_free(
         meeting_type_id: type[:id], meeting_type_name: type[:name], duration: type[:duration],
-        name: input['name'], email: input['email'], date: day.strftime('%Y-%m-%d'),
+        name: input['name'], email: input['email'], topic: input['topic'], note: input['note'],
+        date: day.strftime('%Y-%m-%d'),
         start: SlotGrid.moscow_hhmm(start_time), end: SlotGrid.moscow_hhmm(end_time),
         created_at: @now_utc.iso8601
       )
