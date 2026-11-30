@@ -3,6 +3,7 @@
 require 'json'
 require 'sinatra/base'
 require_relative 'store'
+require_relative 'metrics'
 require_relative 'usecases'
 require_relative 'usecases/create_meeting_type'
 require_relative 'usecases/list_meeting_types'
@@ -17,6 +18,19 @@ class App < Sinatra::Base
   set :port, Integer(ENV.fetch('PORT', 4567))
   # Хранилище в памяти процесса: типы встреч и будущие брони живут до перезапуска (README).
   set :store, Store.new
+  # Метрики процесса для GET /api/metrics (модель Metrics контракта): счётчики
+  # живут столько же, сколько хранилище, обнуляются при перезапуске.
+  set :metrics, Metrics.new
+
+  # Каждый обработанный ответ по маршруту контракта /api/* попадает в метрики.
+  # Сам /api/metrics пропускается: опрос мониторингом не должен менять
+  # requests_total и status_* (см. Metrics::SELF_PATH).
+  after '/api/*' do
+    next if request.path_info == Metrics::SELF_PATH
+
+    settings.metrics.record_response(status: response.status, path: request.path_info,
+                                     method: request.request_method)
+  end
 
   # Матрица кодов отказа из контракта: код use-case → [HTTP-статус, машинный код].
   FAILURE_BY_CODE = {
@@ -74,6 +88,18 @@ class App < Sinatra::Base
     render_result UseCases::ListBookings.new(store: settings.store).call
   end
 
+  # Контракт: GET /api/metrics → 200 Metrics — счётчики с момента запуска процесса и
+  # состояние хранилища на момент снимка (для мониторинга и регулярного аудита).
+  # upcoming_bookings_count считается тем же use-case, что и GET /api/bookings, —
+  # «предстоящий» для двух эндпоинтов обязан означать одно и то же.
+  get '/api/metrics' do
+    content_type :json
+    settings.metrics.snapshot(
+      meeting_types_count: settings.store.meeting_types.length,
+      upcoming_bookings_count: UseCases::ListBookings.new(store: settings.store).call.value.length
+    ).to_json
+  end
+
   # ADR-0001: catch-all на все GET вне /api — отдать index.html, карту маршрутов рисует react-router.
   # Запросы к /api пропускаем дальше (pass), чтобы за них отвечал not_found с JSON.
   get '/*' do
@@ -90,6 +116,7 @@ class App < Sinatra::Base
   # Известные пути контракта и объявленные для них методы (матрица contract/main.tsp).
   API_METHODS_BY_PATH = {
     '/api/health' => %w[GET],
+    '/api/metrics' => %w[GET],
     '/api/meeting-types' => %w[GET POST],
     '/api/availability' => %w[GET],
     '/api/availability/days' => %w[GET],

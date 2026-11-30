@@ -145,3 +145,19 @@ MyApp.add_route('GET', '/api/meeting-types', {
   {"message" => "yes, it worked"}.to_json
 end
 
+
+MyApp.add_route('GET', '/api/metrics', {
+  "resourcePath" => "/Default",
+  "summary" => "",
+  "nickname" => "api_metrics",
+  "responseClass" => "Metrics",
+  "endpoint" => "/api/metrics",
+  "notes" => "Снимок метрик для мониторинга и регулярного аудита: счётчики запросов и отказов с момента запуска процесса плюс состояние хранилища на момент снимка (число типов встреч и предстоящих броней). Запросы к самому этому эндпоинту счётчики не изменяют — опрос мониторингом не искажает метрики.",
+  "parameters" => [
+    ]}) do
+  cross_origin
+  # the guts live here
+
+  {"message" => "yes, it worked"}.to_json
+end
+

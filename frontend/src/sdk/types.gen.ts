@@ -215,6 +215,56 @@ export type MeetingTypeInput = {
 };
 
 /**
+ * Текущий снимок метрик приложения для мониторинга и регулярного аудита.
+ *
+ * Счётчики накапливаются с момента запуска процесса и обнуляются при перезапуске
+ * (как и хранилище в памяти). Запросы к самому эндпоинту метрик счётчики не
+ * изменяют, чтобы опрос мониторингом не искажал картину.
+ */
+export type Metrics = {
+    /**
+     * Время работы приложения в целых секундах (с момента запуска процесса)
+     */
+    uptime_seconds: number;
+    /**
+     * Обработанное число запросов к /api* без учёта самого эндпоинта метрик
+     */
+    requests_total: number;
+    /**
+     * Число ответов с кодом 2xx
+     */
+    status_2xx: number;
+    /**
+     * Число ответов с кодом 4xx
+     */
+    status_4xx: number;
+    /**
+     * Число ответов с кодом 5xx
+     */
+    status_5xx: number;
+    /**
+     * Число успешно созданных броней (201 на POST /api/bookings)
+     */
+    bookings_created: number;
+    /**
+     * Число отказов из-за пересечения интервалов (409 на POST /api/bookings)
+     */
+    bookings_conflicts: number;
+    /**
+     * Число отказов по формату полей или доменным правилам (422)
+     */
+    validation_errors: number;
+    /**
+     * Число заведённых типов встреч на момент снимка
+     */
+    meeting_types_count: number;
+    /**
+     * Число предстоящих броней на момент снимка (старт строго в будущем)
+     */
+    upcoming_bookings_count: number;
+};
+
+/**
  * Тип встречи с таким идентификатором не существует
  */
 export type NotFoundError = {
@@ -437,3 +487,19 @@ export type ApiCreateMeetingTypeResponses = {
 };
 
 export type ApiCreateMeetingTypeResponse = ApiCreateMeetingTypeResponses[keyof ApiCreateMeetingTypeResponses];
+
+export type ApiMetricsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/metrics';
+};
+
+export type ApiMetricsResponses = {
+    /**
+     * The request has succeeded.
+     */
+    200: Metrics;
+};
+
+export type ApiMetricsResponse = ApiMetricsResponses[keyof ApiMetricsResponses];

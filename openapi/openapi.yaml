@@ -206,6 +206,22 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/MeetingTypeInput'
+  /api/metrics:
+    get:
+      operationId: Api_metrics
+      description: |-
+        Снимок метрик для мониторинга и регулярного аудита: счётчики запросов и отказов
+        с момента запуска процесса плюс состояние хранилища на момент снимка (число
+        типов встреч и предстоящих броней). Запросы к самому этому эндпоинту счётчики
+        не изменяют — опрос мониторингом не искажает метрики.
+      parameters: []
+      responses:
+        '200':
+          description: The request has succeeded.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Metrics'
 components:
   schemas:
     Availability:
@@ -452,6 +468,66 @@ components:
           multipleOf: 30
           description: Длительность встречи в минутах — от 30 до 240 включительно, кратна 30
       description: Запрос на создание типа встречи; id задаёт владелец
+    Metrics:
+      type: object
+      required:
+        - uptime_seconds
+        - requests_total
+        - status_2xx
+        - status_4xx
+        - status_5xx
+        - bookings_created
+        - bookings_conflicts
+        - validation_errors
+        - meeting_types_count
+        - upcoming_bookings_count
+      properties:
+        uptime_seconds:
+          type: integer
+          minimum: 0
+          description: Время работы приложения в целых секундах (с момента запуска процесса)
+        requests_total:
+          type: integer
+          minimum: 0
+          description: Обработанное число запросов к /api/* без учёта самого эндпоинта метрик
+        status_2xx:
+          type: integer
+          minimum: 0
+          description: Число ответов с кодом 2xx
+        status_4xx:
+          type: integer
+          minimum: 0
+          description: Число ответов с кодом 4xx
+        status_5xx:
+          type: integer
+          minimum: 0
+          description: Число ответов с кодом 5xx
+        bookings_created:
+          type: integer
+          minimum: 0
+          description: Число успешно созданных броней (201 на POST /api/bookings)
+        bookings_conflicts:
+          type: integer
+          minimum: 0
+          description: Число отказов из-за пересечения интервалов (409 на POST /api/bookings)
+        validation_errors:
+          type: integer
+          minimum: 0
+          description: Число отказов по формату полей или доменным правилам (422)
+        meeting_types_count:
+          type: integer
+          minimum: 0
+          description: Число заведённых типов встреч на момент снимка
+        upcoming_bookings_count:
+          type: integer
+          minimum: 0
+          description: Число предстоящих броней на момент снимка (старт строго в будущем)
+      description: |-
+        Текущий снимок метрик приложения для мониторинга и регулярного аудита.
+
+          Счётчики накапливаются с момента запуска процесса и обнуляются при перезапуске
+          (как и хранилище в памяти). Запросы к самому эндпоинту метрик счётчики не
+          изменяют, чтобы опрос мониторингом не искажал картину.
     NotFoundError:
       type: object
       required:

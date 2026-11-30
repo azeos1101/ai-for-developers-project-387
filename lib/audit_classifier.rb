@@ -1,12 +1,15 @@
 # frozen_string_literal: true
 
 # Детерминированный разбор сводки регулярного аудита до решений агента
-# (доп. задание шага 5): различает повторное появление исправленной проблемы
-# (регрессию) и отсутствие данных аудита. Вход — распарсенные JSON-хеши:
-# summary (`.audit-reports/summary.json`), массив issue
-# (`gh issue list --state all --json number,title,state,url,closedAt,body`)
-# и массив смерженных PR
-# (`gh pr list --state merged --json number,title,url,mergedAt,body,closingIssuesReferences`).
+# (доп. задание шага 5, внешние сигналы — «Что дальше» п. 3): различает повторное
+# появление исправленной проблемы (регрессию) и отсутствие данных аудита. Вход —
+# распарсенные JSON-хеши: summary (`.audit-reports/summary.json`), массив issue
+# (`gh issue list --state all --json number,title,state,url,closedAt,body`), массив
+# смерженных PR
+# (`gh pr list --state merged --json number,title,url,mergedAt,body,closingIssuesReferences`)
+# и необязательные external_signals (`.audit-reports/external-signals.json`): их
+# находки объединяются с lighthouse-находками по тем же `[audit:<id>]` (дедупликация
+# по id), а в результат добавляется блок `external_sources` со статусами источников.
 # Результат — один из пяти состояний: `no_data` (данных нет — это НЕ подтверждает,
 # что прошлые находки исправлены), `clean` (данные есть, находок нет),
 # `existing_open` (открытая задача по `[audit:<id>]` уже есть), `regression`
@@ -18,29 +21,52 @@
 class AuditClassifier
   # Стабильный маркер задачи аудита: `[audit:<id>]` в заголовке или теле (шаг 5).
   AUDIT_MARKER = /\[audit:([a-z0-9][a-z0-9-]*)\]/i
+  # Порядок и ключи блока external_sources.
+  EXTERNAL_SOURCE_KEYS = %w[app_metrics error_collector search_console].freeze
 
-  def self.classify(summary:, issues:, merged_prs:)
-    new(summary: summary, issues: issues, merged_prs: merged_prs).classify
+  def self.classify(summary:, issues:, merged_prs:, external_signals: nil)
+    new(summary: summary, issues: issues, merged_prs: merged_prs, external_signals: external_signals).classify
   end
 
-  def initialize(summary:, issues:, merged_prs:)
+  def initialize(summary:, issues:, merged_prs:, external_signals: nil)
     @summary = summary
     @issues = issues
     @merged_prs = merged_prs
+    @external_signals = external_signals
   end
 
   def classify
-    return no_data_result if summary['data_available'] == false
+    return with_external_sources(no_data_result) if summary['data_available'] == false
 
-    findings = Array(summary['findings'])
+    with_external_sources(classify_available_data)
+  end
+
+  private
+
+  attr_reader :summary, :issues, :merged_prs, :external_signals
+
+  # Данные есть: находки основной сводки идут первыми, внешние — после; находка
+  # с уже встреченным id (дефект от обоих источников) разбирается один раз,
+  # по первой, и проходит через тот же маркер [audit:<id>].
+  def classify_available_data
+    external = external_signals ? Array(external_signals['findings']) : []
+    findings = (Array(summary['findings']) + external).uniq { |finding| finding['id'].to_s }
     return { state: 'clean', action: 'none' } if findings.empty?
 
     classify_finding(findings.first)
   end
 
-  private
+  # Статусы трёх внешних источников (available / not_configured / unavailable) —
+  # их агент обязан отразить в agent-output.md. Без внешних сигналов результат прежний.
+  def with_external_sources(result)
+    return result unless external_signals
 
-  attr_reader :summary, :issues, :merged_prs
+    sources = external_signals['sources'] || {}
+    statuses = EXTERNAL_SOURCE_KEYS.to_h do |key|
+      [key.to_sym, (sources[key] || {})['status'] || 'not_configured']
+    end
+    result.merge(external_sources: statuses)
+  end
 
   def classify_finding(finding)
     related = related_issues(finding['id'].to_s)

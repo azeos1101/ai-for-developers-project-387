@@ -212,6 +212,22 @@ paths:
               schema:
                 $ref: "#/components/schemas/ValidationError"
           description: Отказ по формату поля или доменным правилам
+  /api/metrics:
+    get:
+      description: |-
+        Снимок метрик для мониторинга и регулярного аудита: счётчики запросов и отказов
+        с момента запуска процесса плюс состояние хранилища на момент снимка (число
+        типов встреч и предстоящих броней). Запросы к самому этому эндпоинту счётчики
+        не изменяют — опрос мониторингом не искажает метрики.
+      operationId: Api_metrics
+      parameters: []
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Metrics"
+          description: The request has succeeded.
 components:
   schemas:
     Availability:
@@ -522,6 +538,79 @@ components:
       - duration
       - id
       - name
+      type: object
+    Metrics:
+      description: |-
+        Текущий снимок метрик приложения для мониторинга и регулярного аудита.
+
+          Счётчики накапливаются с момента запуска процесса и обнуляются при перезапуске
+          (как и хранилище в памяти). Запросы к самому эндпоинту метрик счётчики не
+          изменяют, чтобы опрос мониторингом не искажал картину.
+      example:
+        uptime_seconds: 0
+        requests_total: 0
+        status_2xx: 0
+        status_4xx: 0
+        status_5xx: 0
+        bookings_created: 0
+        bookings_conflicts: 0
+        validation_errors: 0
+        meeting_types_count: 0
+        upcoming_bookings_count: 0
+      properties:
+        uptime_seconds:
+          description: Время работы приложения в целых секундах (с момента запуска
+            процесса)
+          minimum: 0
+          type: integer
+        requests_total:
+          description: Обработанное число запросов к /api/* без учёта самого эндпоинта
+            метрик
+          minimum: 0
+          type: integer
+        status_2xx:
+          description: Число ответов с кодом 2xx
+          minimum: 0
+          type: integer
+        status_4xx:
+          description: Число ответов с кодом 4xx
+          minimum: 0
+          type: integer
+        status_5xx:
+          description: Число ответов с кодом 5xx
+          minimum: 0
+          type: integer
+        bookings_created:
+          description: Число успешно созданных броней (201 на POST /api/bookings)
+          minimum: 0
+          type: integer
+        bookings_conflicts:
+          description: Число отказов из-за пересечения интервалов (409 на POST /api/bookings)
+          minimum: 0
+          type: integer
+        validation_errors:
+          description: Число отказов по формату полей или доменным правилам (422)
+          minimum: 0
+          type: integer
+        meeting_types_count:
+          description: Число заведённых типов встреч на момент снимка
+          minimum: 0
+          type: integer
+        upcoming_bookings_count:
+          description: Число предстоящих броней на момент снимка (старт строго в будущем)
+          minimum: 0
+          type: integer
+      required:
+      - bookings_conflicts
+      - bookings_created
+      - meeting_types_count
+      - requests_total
+      - status_2xx
+      - status_4xx
+      - status_5xx
+      - upcoming_bookings_count
+      - uptime_seconds
+      - validation_errors
       type: object
     NotFoundError:
       description: Тип встречи с таким идентификатором не существует

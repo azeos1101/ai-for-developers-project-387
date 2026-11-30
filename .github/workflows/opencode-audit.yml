@@ -9,11 +9,21 @@ name: opencode-audit
 # (17 6 * * * Europe/Moscow = 06:17 по Москве). Учебный режим mode=training
 # отдаёт подготовленную находку с явной пометкой, когда реальных проблем нет,
 # а mode=unavailable имитирует недоступный стенд и безопасно (не трогая его)
-# проверяет сценарий no_data. Перед агентом шаг Classify audit findings
+# проверяет сценарий no_data. Перед классификацией шаг Collect external signals
+# (script/collect_external_signals.rb + lib/external_signals.rb, только stdlib)
+# собирает внешние сигналы — метрики приложения GET $APP_URL/api/metrics,
+# коллектор ошибок $ERROR_COLLECTOR_URL и Search Console $SEARCH_CONSOLE_URL
+# (опциональные секреты-токены уходят как Bearer) — в
+# .audit-reports/external-signals.json; недоступный или неподключённый источник
+# фиксируется статусом unavailable / not_configured и не роняет прогон.
+# Перед агентом шаг Classify audit findings
 # прогоняет script/classify_audit.rb (lib/audit_classifier.rb): детерминированный
 # разбор из пяти состояний — no_data (данных нет), clean, existing_open,
 # regression (повтор находки, исправленной смерженным PR, со ссылкой на прежний
-# issue и PR) и new_finding; результат — .audit-reports/classification.json.
+# issue и PR) и new_finding; внешние находки объединяются со сводкой по тем же
+# [audit:<id>] (приоритет у lighthouse-сводки, дедупликация по id), к результату
+# добавляется блок external_sources со статусами трёх источников;
+# результат — .audit-reports/classification.json.
 #
 # У события нет комментария человека, поэтому инструкция агенту передаётся в
 # prompt. Отчёты пишутся в игнорируемый каталог .audit-reports/ (строка в
@@ -252,14 +262,41 @@ jobs:
           echo "status=available" >> "$GITHUB_OUTPUT"
           echo "data_available=true" >> "$GITHUB_OUTPUT"
 
+      # Внешние сигналы регулярного аудита («Что дальше» п. 3): метрики приложения
+      # GET $APP_URL/api/metrics, коллектор ошибок $ERROR_COLLECTOR_URL и Search
+      # Console $SEARCH_CONSOLE_URL (опциональные токены уходят как Bearer). Отказ
+      # или неподключённость источника НЕ роняют прогон: источник записывается со
+      # статусом unavailable / not_configured и без находок, агент честно докладывает
+      # статусы всех трёх. Режим mode=unavailable не трогает стенд. Системный ruby
+      # раннера и stdlib — `bundle install` шагу не нужен.
+      - name: Collect external signals
+        id: signals
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          AUDIT_MODE: ${{ inputs.mode || 'live' }}
+          ERROR_COLLECTOR_URL: ${{ vars.ERROR_COLLECTOR_URL }}
+          ERROR_COLLECTOR_TOKEN: ${{ secrets.ERROR_COLLECTOR_TOKEN }}
+          SEARCH_CONSOLE_URL: ${{ vars.SEARCH_CONSOLE_URL }}
+          SEARCH_CONSOLE_TOKEN: ${{ secrets.SEARCH_CONSOLE_TOKEN }}
+        run: |
+          set -euo pipefail
+          mkdir -p .audit-reports
+          ruby script/collect_external_signals.rb > .audit-reports/external-signals.json
+          jq -r '.sources | to_entries[] | "внешний источник \(.key): \(.value.status)"' \
+            .audit-reports/external-signals.json
+
       # Детерминированный разбор исхода ДО агента (lib/audit_classifier.rb):
       # пять состояний по маркеру [audit:<id>] в открытых и закрытых задачах.
       # regression — находка вернулась после исправления: классификатор находит
       # самый свежий закрытый issue и смерженный PR, который на него ссылается
       # (`#<number>` в заголовке/теле или closingIssuesReferences). no_data
       # отдельно перечисляет открытые задачи аудита как непроверенные: отсутствие
-      # данных ≠ «исправлено». Системный ruby раннера достаточен — классификатор
-      # использует только stdlib json, `bundle install` ему не нужен.
+      # данных ≠ «исправлено». Четвёртым аргументом передаются внешние сигналы:
+      # их находки объединяются с lighthouse-находками (те же [audit:<id>],
+      # приоритет у основной сводки, дедупликация по id), в результат добавляется
+      # блок external_sources со статусами трёх источников. Системный ruby раннера
+      # достаточен — классификатор использует только stdlib json, `bundle install`
+      # ему не нужен.
       - name: Classify audit findings
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -271,6 +308,7 @@ jobs:
             --json number,title,url,mergedAt,body,closingIssuesReferences > .audit-reports/merged-prs.json
           ruby script/classify_audit.rb \
             .audit-reports/summary.json .audit-reports/issues.json .audit-reports/merged-prs.json \
+            .audit-reports/external-signals.json \
             > .audit-reports/classification.json
           echo "Классификация: $(jq -r '.state + " -> " + .action' .audit-reports/classification.json)"
 
@@ -324,10 +362,15 @@ jobs:
             Проведи разбор регулярного аудита стенда — прогон workflow `opencode-audit`.
 
             Сначала прочитай `.audit-reports/summary.json` — сводку проверки
-            (режим, доступность данных, оценки категорий и находки) — и
-            `.audit-reports/classification.json` — детерминированный разбор этой
-            сводки (`state` и `action` уже вычислены `lib/audit_classifier.rb`
-            по всем открытым и закрытым задачам аудита и смерженным PR), а также
+            (режим, доступность данных, оценки категорий и находки) —,
+            `.audit-reports/external-signals.json` — внешние сигналы прогона
+            (метрики приложения `GET /api/metrics`, коллектор ошибок и Search
+            Console со статусами источников) — и
+            `.audit-reports/classification.json` — детерминированный разбор этих
+            данных (`state` и `action` уже вычислены `lib/audit_classifier.rb`
+            по всем открытым и закрытым задачам аудита и смерженным PR; находки
+            внешних источников уже объединены со сводкой по тем же маркерам
+            `[audit:<id>]`, в `external_sources` — статусы трёх источников), а также
             настройки проекта: `AGENTS.md` и `docs/agents/issue-tracker.md`
             (трекер, команды `gh` и правила оформления задач). Код репозитория
             НЕ меняй, коммиты и pull request НЕ создавай.
@@ -355,8 +398,10 @@ jobs:
             Случай 2. `findings` непустой (в том числе `mode: training`) —
             разбирай главную находку строго по её `state` из классификации.
             Стабильный ключ — Lighthouse audit `id` находки (например
-            `meta-description` или `color-contrast`), по нему дедупликация
-            работает детерминированно.
+            `meta-description` или `color-contrast`) или id внешней находки
+            (`metrics-5xx-errors`, `metrics-high-conflict-rate`,
+            `error-collector-unresolved`, `search-console-indexing`) — по нему
+            дедупликация работает детерминированно.
 
             - `state: existing_open` (`action: skip_duplicate`) — ОТКРЫТЫЙ issue
               из `existing_issue` (`#<number>`) уже есть и новых существенных
@@ -405,9 +450,13 @@ jobs:
             В конце сохрани итоговый краткий вывод в файл `.audit-reports/agent-output.md`
             (каталог игнорируется git, в коммиты не попадёт): статус прогона,
             оценки Lighthouse по категориям, найденная проблема или «находок
-            нет»/«данных нет», номер созданного или уже существующего issue и
-            ссылка на прогон. Именно этот файл показывается на странице прогона
-            Actions.
+            нет»/«данных нет», номер созданного или уже существующего issue,
+            ссылка на прогон и ОБЯЗАТЕЛЬНО статусы всех трёх внешних источников
+            (`app_metrics`, `error_collector`, `search_console`) из блока
+            `external_sources` в `.audit-reports/classification.json` — значение
+            одного из `available` / `not_configured` / `unavailable` для каждого
+            источника, без пропусков. Именно этот файл показывается на странице
+            прогона Actions.
 
       # Вывод агента должен быть виден без скачивания артефакта: одна ссылка на
       # временный артефакт недостаточна (срок хранения ограничен).

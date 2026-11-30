@@ -63,6 +63,44 @@ module AuditClassifierFixtures
     'number' => 7, 'title' => 'chore: зависимости', 'url' => 'https://github.com/azeos1101/ai-for-developers-project-387/pull/7',
     'mergedAt' => '2026-11-12T10:00:00Z', 'body' => 'Никаких ссылок на issue аудита.'
   }.freeze
+  # Внешние сигналы («Что дальше» п. 3): вывод script/collect_external_signals.rb —
+  # стенд с 5xx доступен, коллектор и Search Console не подключены.
+  METRICS_5XX_FINDING = {
+    'id' => 'metrics-5xx-errors', 'title' => 'Приложение отвечает 5xx: 2 серверные ошибки с запуска',
+    'description' => 'Метрики GET /api/metrics фиксируют status_5xx > 0.'
+  }.freeze
+  EXTERNAL_SIGNALS_5XX = {
+    'sources' => {
+      'app_metrics' => { 'status' => 'available', 'metrics' => { 'status_5xx' => 2 } },
+      'error_collector' => { 'status' => 'not_configured', 'reason' => 'переменная ERROR_COLLECTOR_URL не задана' },
+      'search_console' => { 'status' => 'not_configured', 'reason' => 'переменная SEARCH_CONSOLE_URL не задана' }
+    },
+    'findings' => [METRICS_5XX_FINDING]
+  }.freeze
+  EXTERNAL_SOURCES_5XX = { app_metrics: 'available', error_collector: 'not_configured',
+                           search_console: 'not_configured' }.freeze
+  CLEAN_SUMMARY = { 'data_available' => true, 'status' => 'available', 'findings' => [] }.freeze
+  CLOSED_5XX_ISSUE = {
+    'number' => 15, 'title' => 'Аудит (metrics-5xx-errors): 5xx на стенде', 'state' => 'CLOSED',
+    'url' => 'https://github.com/azeos1101/ai-for-developers-project-387/issues/15',
+    'closedAt' => '2026-11-10T09:00:00Z', 'body' => 'Audit key: [audit:metrics-5xx-errors]'
+  }.freeze
+  CLOSED_5XX_FIXING_PR = {
+    'number' => 16, 'title' => 'fix: таймаут соединения к хранилищу (#15)',
+    'url' => 'https://github.com/azeos1101/ai-for-developers-project-387/pull/16',
+    'mergedAt' => '2026-11-11T12:00:00Z', 'body' => 'Closes #15',
+    'closingIssuesReferences' => [{ 'number' => 15 }]
+  }.freeze
+  # Ожидаемый разбор внешней находки, вернувшейся после исправления: те же ссылки
+  # на прежний issue и исправляющий PR, что у lighthouse-регрессий.
+  EXPECTED_EXTERNAL_REGRESSION = {
+    state: 'regression', action: 'create_regression_issue', audit_key: 'metrics-5xx-errors',
+    previous_issue: { number: 15, title: CLOSED_5XX_ISSUE['title'], url: CLOSED_5XX_ISSUE['url'],
+                      closed_at: '2026-11-10T09:00:00Z' },
+    fixing_pr: { number: 16, title: CLOSED_5XX_FIXING_PR['title'], url: CLOSED_5XX_FIXING_PR['url'],
+                 merged_at: '2026-11-11T12:00:00Z' },
+    external_sources: EXTERNAL_SOURCES_5XX
+  }.freeze
 end
 
 # Детерминированный разбор сводки аудита (доп. задание шага 5): пять состояний —
@@ -126,6 +164,65 @@ class AuditClassifierTest < Minitest::Test
     assert_equal({ state: 'new_finding', action: 'create_issue', audit_key: 'meta-description' },
                  result.slice(:state, :action, :audit_key))
     assert_equal 'meta-description', result[:finding]['id']
+  end
+
+  # --- внешние сигналы («Что дальше» п. 3): 4-й необязательный вход ---
+
+  def test_external_signals_absent_keeps_previous_result_shape
+    result = classify(CONTRAST_SUMMARY, [OPEN_CONTRAST_ISSUE], [])
+
+    assert_equal({ state: 'existing_open', action: 'skip_duplicate', audit_key: 'color-contrast' },
+                 result.slice(:state, :action, :audit_key))
+    refute result.key?(:external_sources)
+  end
+
+  def test_external_finding_becomes_new_finding_when_lighthouse_is_clean
+    result = AuditClassifier.classify(summary: CLEAN_SUMMARY, issues: [], merged_prs: [],
+                                      external_signals: EXTERNAL_SIGNALS_5XX)
+
+    assert_equal({ state: 'new_finding', action: 'create_issue', audit_key: 'metrics-5xx-errors' },
+                 result.slice(:state, :action, :audit_key))
+    assert_equal METRICS_5XX_FINDING, result[:finding]
+    assert_equal EXTERNAL_SOURCES_5XX, result[:external_sources]
+  end
+
+  def test_lighthouse_finding_keeps_priority_over_external_findings
+    result = AuditClassifier.classify(summary: CONTRAST_SUMMARY, issues: [], merged_prs: [],
+                                      external_signals: EXTERNAL_SIGNALS_5XX)
+
+    assert_equal 'color-contrast', result[:audit_key]
+    assert_equal CONTRAST_FINDING, result[:finding]
+    assert_equal EXTERNAL_SOURCES_5XX, result[:external_sources]
+  end
+
+  def test_same_id_from_both_sources_is_classified_once
+    duplicate_signals = EXTERNAL_SIGNALS_5XX.merge(
+      'findings' => [META_DESCRIPTION_FINDING.merge('description' => 'внешний дубль'), METRICS_5XX_FINDING]
+    )
+
+    result = AuditClassifier.classify(summary: META_SUMMARY, issues: [], merged_prs: [],
+                                      external_signals: duplicate_signals)
+
+    assert_equal({ state: 'new_finding', action: 'create_issue', audit_key: 'meta-description' },
+                 result.slice(:state, :action, :audit_key))
+    assert_equal META_DESCRIPTION_FINDING, result[:finding]
+  end
+
+  def test_external_finding_after_fixed_issue_is_a_regression
+    result = AuditClassifier.classify(summary: CLEAN_SUMMARY, issues: [CLOSED_5XX_ISSUE],
+                                      merged_prs: [CLOSED_5XX_FIXING_PR],
+                                      external_signals: EXTERNAL_SIGNALS_5XX)
+
+    assert_equal EXPECTED_EXTERNAL_REGRESSION,
+                 result.slice(:state, :action, :audit_key, :previous_issue, :fixing_pr, :external_sources)
+  end
+
+  def test_no_data_still_lists_external_source_statuses
+    result = AuditClassifier.classify(summary: NO_DATA_SUMMARY, issues: [OPEN_CONTRAST_ISSUE], merged_prs: [],
+                                      external_signals: EXTERNAL_SIGNALS_5XX)
+
+    assert_equal 'no_data', result[:state]
+    assert_equal EXTERNAL_SOURCES_5XX, result[:external_sources]
   end
 
   private

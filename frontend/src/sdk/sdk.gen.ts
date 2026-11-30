@@ -2,7 +2,7 @@
 
 import type { Client, ClientMeta, Options as Options2, RequestResult, TDataShape } from './client';
 import { client } from './client.gen';
-import type { ApiCreateBookingData, ApiCreateBookingErrors, ApiCreateBookingResponses, ApiCreateMeetingTypeData, ApiCreateMeetingTypeErrors, ApiCreateMeetingTypeResponses, ApiGetAvailabilityData, ApiGetAvailabilityDaysData, ApiGetAvailabilityDaysErrors, ApiGetAvailabilityDaysResponses, ApiGetAvailabilityErrors, ApiGetAvailabilityResponses, ApiHealthData, ApiHealthResponses, ApiListBookingsData, ApiListBookingsResponses, ApiListMeetingTypesData, ApiListMeetingTypesResponses } from './types.gen';
+import type { ApiCreateBookingData, ApiCreateBookingErrors, ApiCreateBookingResponses, ApiCreateMeetingTypeData, ApiCreateMeetingTypeErrors, ApiCreateMeetingTypeResponses, ApiGetAvailabilityData, ApiGetAvailabilityDaysData, ApiGetAvailabilityDaysErrors, ApiGetAvailabilityDaysResponses, ApiGetAvailabilityErrors, ApiGetAvailabilityResponses, ApiHealthData, ApiHealthResponses, ApiListBookingsData, ApiListBookingsResponses, ApiListMeetingTypesData, ApiListMeetingTypesResponses, ApiMetricsData, ApiMetricsResponses } from './types.gen';
 
 export type Options<TData extends TDataShape = TDataShape, ThrowOnError extends boolean = boolean, TResponse = unknown> = Options2<TData, ThrowOnError, TResponse> & {
     /**
@@ -80,3 +80,11 @@ export const apiCreateMeetingType = <ThrowOnError extends boolean = false>(optio
         ...options.headers
     }
 });
+
+/**
+ * Снимок метрик для мониторинга и регулярного аудита: счётчики запросов и отказов
+ * с момента запуска процесса плюс состояние хранилища на момент снимка (число
+ * типов встреч и предстоящих броней). Запросы к самому этому эндпоинту счётчики
+ * не изменяют — опрос мониторингом не искажает метрики.
+ */
+export const apiMetrics = <ThrowOnError extends boolean = false>(options?: Options<ApiMetricsData, ThrowOnError>): RequestResult<ApiMetricsResponses, unknown, ThrowOnError> => (options?.client ?? client).get<ApiMetricsResponses, unknown, ThrowOnError>({ url: '/api/metrics', ...options });
