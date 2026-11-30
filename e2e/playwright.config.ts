@@ -45,8 +45,12 @@ const REMOTE_BASE_URL = process.env.E2E_BASE_URL
 // прогона (trace не пишется).
 const WITH_TRACE = process.env.PLAYWRIGHT_TRACE === 'on'
 
+// Запускаем rackup напрямую через exec, без обёртки `mise run run`: иначе при
+// остановке webServer Playwright убивает `mise`, а дочерний puma/rackup остаётся
+// осиротевшим и держит открытым stdout-пайп (из-за чего `playwright test | tail`
+// зависает до таймаута).
 const server = (port: number) => ({
-  command: 'mise run run',
+  command: `exec bundle exec rackup -p ${port}`,
   env: { PORT: String(port) },
   cwd: '..',
   url: `http://127.0.0.1:${port}`,
