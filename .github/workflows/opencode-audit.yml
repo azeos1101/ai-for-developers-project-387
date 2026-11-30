@@ -1,0 +1,375 @@
+name: opencode-audit
+
+# Шаг 5: регулярная задача по расписанию. Раз в сутки (или вручную кнопкой
+# Run workflow) джоба собирает данные о стенде — доступность APP_URL и отчёт
+# Lighthouse, — а агент OpenCode разбирает сводку и создаёт отдельный issue по
+# конкретной находке, предварительно проверив, нет ли уже открытой задачи по
+# тому же аудиту. События schedule и workflow_dispatch в одном файле: расписание
+# не чаще одного запуска в сутки, поле timezone задаёт часовой пояс явно
+# (17 6 * * * Europe/Moscow = 06:17 по Москве). Учебный режим mode=training
+# отдаёт подготовленную находку с явной пометкой, когда реальных проблем нет.
+#
+# У события нет комментария человека, поэтому инструкция агенту передаётся в
+# prompt. Отчёты пишутся в игнорируемый каталог .audit-reports/ (строка в
+# .gitignore): они не попадают в коммиты, но остаются внутри репозитория —
+# агенту доступны (opencode.json: external_directory: deny), и выгружаются
+# артефактом прогона. Вывод агента дублируется на страницу прогона Actions.
+on:
+  schedule:
+    - cron: '17 6 * * *'
+      timezone: Europe/Moscow
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Режим аудита: live (реальный Lighthouse по APP_URL) или training (учебный отчёт с подготовленной находкой)'
+        required: false
+        default: 'live'
+        type: choice
+        options:
+          - live
+          - training
+
+# Аудит — одна общая очередь: новый запуск не отменяет и не обгоняет текущий
+# (повторный прогон с теми же данными иначе наложил бы дубли findings).
+concurrency:
+  group: opencode-audit
+  cancel-in-progress: false
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    # Аудит короткий: curl, Lighthouse и один разбор агента; длинный хвост
+    # не копит очередь ежедневных прогонов.
+    timeout-minutes: 15
+    # Ровно под фактические операции: чтение кода, OIDC-обмен за ключом модели
+    # и создание/поиск issue. Код правит не агент аудита, поэтому contents: write
+    # и pull-requests: write не выдаются вовсе.
+    permissions:
+      contents: read
+      id-token: write
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+
+      # Сбор исходных данных: доступность стенда + Lighthouse-отчёт. Результат —
+      # компактная сводка .audit-reports/summary.json с полем data_available:
+      # отсутствие данных (стенд недоступен) фиксируется ОТДЕЛЬНО от «дефектов
+      # нет», чтобы недоступность не читалась как «находку исправили».
+      - name: Collect audit report (Lighthouse / availability check)
+        id: collect
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+          AUDIT_MODE: ${{ inputs.mode || 'live' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          mkdir -p .audit-reports
+
+          # Код ответа стенда: 000 — соединение не установлено (таймаут, DNS,
+          # refused), empty — переменная репозитория APP_URL не заполнена.
+          http_code=empty
+          if [ -n "${APP_URL:-}" ]; then
+            http_code=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 "$APP_URL" 2>/dev/null || true)
+            [ -n "$http_code" ] || http_code=000
+          fi
+          echo "Режим: $AUDIT_MODE; APP_URL=${APP_URL:-<не задан>}; HTTP-код: $http_code"
+
+          if [ "$AUDIT_MODE" = "training" ]; then
+            # Учебный отчёт: замер не выполняется, находка подготовлена заранее
+            # и помечена [Учебный аудит] — это не подтверждённый дефект приложения.
+            jq -n \
+              --arg url "${APP_URL:-}" \
+              --arg run_url "$RUN_URL" \
+              --arg http_code "$http_code" \
+              '{
+                url: $url,
+                run_url: $run_url,
+                mode: "training",
+                training: true,
+                data_available: true,
+                status: "training",
+                http_code: $http_code,
+                note: "[Учебный аудит] Отчёт подготовлен для демонстрации сценария, реальный замер Lighthouse не выполнялся.",
+                scores: {performance: null, accessibility: null, "best-practices": null, seo: null},
+                findings: [{
+                  id: "meta-description",
+                  title: "Document has a meta description",
+                  score: 0,
+                  displayValue: "[Учебный аудит] подготовленная находка",
+                  description: "[Учебный аудит] Странице не хватает meta description — подготовленная находка для демонстрации создания issue по новой находке."
+                }]
+              }' > .audit-reports/summary.json
+            echo "status=training" >> "$GITHUB_OUTPUT"
+            echo "data_available=true" >> "$GITHUB_OUTPUT"
+            echo "Учебный отчёт собран: .audit-reports/summary.json (1 подготовленная находка)"
+            exit 0
+          fi
+
+          if [ -z "${APP_URL:-}" ] || [ "$http_code" != "200" ]; then
+            # Отдельный случай: ДАННЫХ НЕТ. Так было раньше или стало — по этому
+            # отчёту не понять, поэтому прошлые находки считаются не проверенными.
+            jq -n \
+              --arg url "${APP_URL:-}" \
+              --arg run_url "$RUN_URL" \
+              --arg http_code "$http_code" \
+              '{
+                url: $url,
+                run_url: $run_url,
+                mode: "live",
+                training: false,
+                data_available: false,
+                status: "unavailable",
+                http_code: $http_code,
+                note: "Данных нет: приложение недоступно. Это НЕ подтверждает, что прошлые находки исправлены.",
+                scores: {},
+                findings: []
+              }' > .audit-reports/summary.json
+            echo "status=unavailable" >> "$GITHUB_OUTPUT"
+            echo "data_available=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::APP_URL недоступен (HTTP $http_code) — зафиксировано отсутствие данных, а не отсутствие дефектов"
+            exit 0
+          fi
+
+          # Стенд отвечает 200 — снимаем настоящий отчёт: json + html в
+          # .audit-reports/lighthouse.report.{json,html}.
+          if ! npx --yes lighthouse "$APP_URL" \
+            --chrome-flags="--headless=new --no-sandbox --disable-dev-shm-usage" \
+            --only-categories=performance,accessibility,best-practices,seo \
+            --output=json --output=html --output-path=.audit-reports/lighthouse \
+            --quiet; then
+            jq -n \
+              --arg url "$APP_URL" \
+              --arg run_url "$RUN_URL" \
+              --arg http_code "$http_code" \
+              '{
+                url: $url,
+                run_url: $run_url,
+                mode: "live",
+                training: false,
+                data_available: false,
+                status: "lighthouse_error",
+                http_code: $http_code,
+                note: "Lighthouse завершился ошибкой: данных нет, исправление прошлых находок не подтверждено.",
+                scores: {},
+                findings: []
+              }' > .audit-reports/summary.json
+            echo "status=lighthouse_error" >> "$GITHUB_OUTPUT"
+            echo "data_available=false" >> "$GITHUB_OUTPUT"
+            echo "::error::Lighthouse не снял отчёт по $APP_URL — сохранено отсутствие данных"
+            exit 1
+          fi
+
+          # Из полного отчёта (≈мегабайты) — компактная сводка: оценки категорий
+          # в процентах и до 5 самых слабых аудитов (score < 0.9) из состава
+          # категорий. Ключ находки — стабильный id аудита Lighthouse.
+          HTTP_CODE="$http_code" node -e '
+          const fs = require("fs");
+          const [reportPath, outPath] = process.argv.slice(-2);
+          const lh = JSON.parse(fs.readFileSync(reportPath, "utf8"));
+          const cats = lh.categories || {};
+          const pct = (c) => (c && typeof c.score === "number" ? Math.round(c.score * 100) : null);
+          const scores = {
+            performance: pct(cats.performance),
+            accessibility: pct(cats.accessibility),
+            "best-practices": pct(cats["best-practices"]),
+            seo: pct(cats.seo),
+          };
+          const audits = lh.audits || {};
+          const refIds = new Set();
+          for (const cat of Object.values(cats)) {
+            for (const ref of (cat.auditRefs || [])) refIds.add(ref.id);
+          }
+          const findings = [...refIds]
+            .map((id) => audits[id])
+            .filter((a) => a && a.score !== null && a.score < 0.9)
+            .sort((a, b) => a.score - b.score)
+            .slice(0, 5)
+            .map((a) => ({
+              id: a.id,
+              title: a.title,
+              score: a.score,
+              displayValue: a.displayValue || "",
+              description: String(a.description || "").split("\n")[0],
+            }));
+          const summary = {
+            url: lh.finalUrl || process.env.APP_URL || "",
+            run_url: process.env.RUN_URL || "",
+            mode: process.env.AUDIT_MODE || "live",
+            training: false,
+            data_available: true,
+            status: "available",
+            http_code: Number(process.env.HTTP_CODE || 0),
+            lighthouse_version: lh.lighthouseVersion || "",
+            note: "Данные сняты Lighthouse по APP_URL стенда.",
+            scores: scores,
+            findings: findings,
+          };
+          fs.writeFileSync(outPath, JSON.stringify(summary, null, 2) + "\n");
+          console.log("Оценки категорий: " + JSON.stringify(scores));
+          console.log("Находок (score < 0.9, топ-5): " + findings.length +
+            (findings.length ? " — " + findings.map((f) => f.id + " (" + f.score + ")").join(", ") : ""));
+          ' .audit-reports/lighthouse.report.json .audit-reports/summary.json
+
+          echo "status=available" >> "$GITHUB_OUTPUT"
+          echo "data_available=true" >> "$GITHUB_OUTPUT"
+
+      # Стандартная авторизация OpenCode без статического ключа в репозитории:
+      # OIDC-токен GitHub Actions обменивается на временный OPENCODE_API_KEY
+      # в OpenCode Console. Единственный секрет репозитория — OPENCODE_CLIENT_ID
+      # (client id приложения), сам ключ в Secrets и в файлах не хранится.
+      # Тот же шаг, что в opencode.yml и opencode-triage.yml.
+      - name: Sign in to OpenCode
+        env:
+          AUDIENCE: https://opencode.ai/console
+          OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          if [ -z "${OPENCODE_CLIENT_ID:-}" ]; then
+            echo "::error::Секрет OPENCODE_CLIENT_ID не задан в настройках Actions репозитория"
+            exit 1
+          fi
+          oidc=$(curl -sS --fail --oauth2-bearer "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=$AUDIENCE" | jq -r '.value')
+          if [ -z "$oidc" ] || [ "$oidc" = "null" ]; then
+            echo "::error::GitHub Actions не выдал OIDC-токен (проверьте разрешение id-token: write)"
+            exit 1
+          fi
+          token=$(curl -sS --fail -X POST https://opencode.ai/console/auth/oauth/token \
+            --data-urlencode "grant_type=urn:ietf:params:oauth:grant-type:token-exchange" \
+            --data-urlencode "subject_token_type=urn:ietf:params:oauth:token-type:jwt" \
+            --data-urlencode "client_id=$OPENCODE_CLIENT_ID" \
+            --data-urlencode "subject_token=$oidc" | jq -r '.access_token')
+          if [ -z "$token" ] || [ "$token" = "null" ]; then
+            echo "::error::OpenCode Console не вернул access_token (проверьте OPENCODE_CLIENT_ID и установку приложения)"
+            exit 1
+          fi
+          echo "::add-mask::$token"
+          echo "OPENCODE_API_KEY=$token" >> "$GITHUB_ENV"
+
+      # Агент работает правами задания (issues: write) и получает GH_TOKEN для
+      # команд gh — токен приложения в его оболочку не попадает. use_github_token
+      # прогон идёт явно, как требует сценарий с созданием issue. Код агент не
+      # меняет: права contents: write ему не выданы, и prompt это подтверждает.
+      - name: Run OpenCode Audit
+        uses: anomalyco/opencode/github@latest
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_URL: ${{ vars.APP_URL }}
+        with:
+          model: opencode/deepseek-v4.1-flash
+          use_github_token: true
+          prompt: |
+            Проведи разбор регулярного аудита стенда — прогон workflow `opencode-audit`.
+
+            Сначала прочитай `.audit-reports/summary.json` — это сводка проверки
+            (режим, доступность данных, оценки категорий и находки), а также
+            настройки проекта: `AGENTS.md` и `docs/agents/issue-tracker.md`
+            (трекер, команды `gh` и правила оформления задач). Код репозитория
+            НЕ меняй, коммиты и pull request НЕ создавай.
+
+            Перед любыми выводами посмотри все существующие задачи:
+            `gh issue list --state all --limit 100 --json number,title,state,labels,body`.
+            Задачи аудита ищи по метке `audit` и по стабильному ключу находки —
+            маркеру `[audit:<id>]` в заголовке или теле issue (проверяй и
+            открытые, и закрытые задачи).
+
+            Разбери ровно один из трёх случаев.
+
+            Случай 1. `data_available: false` — приложение недоступно или
+            отчёт не снят (`status: unavailable` или `lighthouse_error`).
+            Отдельно зафиксируй в выводе ОТСУТСТВИЕ ДАННЫХ: какая переменная или
+            HTTP-код зафиксированы. Такой прогон НЕ подтверждает, что прошлые
+            находки исправлены, новые issue по нему не создавай.
+
+            Случай 2. `findings` непустой (в том числе `mode: training`) —
+            выбери одну главную (приоритетную) конкретную находку: самую
+            значимую по смыслу, стабильный ключ — её Lighthouse audit `id`
+            (например `meta-description` или `color-contrast`), по нему
+            дедупликация работает детерминированно.
+
+            - Проверь, есть ли уже ОТКРЫТЫЙ issue по тому же `id` (маркер
+              `[audit:<id>]` в заголовке или теле).
+            - Если такой открытый issue найден и новых существенных сведений
+              нет — НЕ создавай дубликат и НЕ пиши одинаковый повторный
+              комментарий. Ограничься выводом и записью в
+              `.audit-reports/agent-output.md`: существующий issue `#N` актуален,
+              дубликат не создан.
+            - Если открытого issue по этому `id` нет — создай ОДНУ задачу командой
+              `gh issue create` (тело — heredoc, по правилам
+              `docs/agents/issue-tracker.md`). Заголовок: `Аудит (<id>): <краткое
+              название>`; для `mode: training` добавь в заголовок явную пометку
+              `[Учебный аудит]`. Тело задачи обязательно содержит:
+              - стабильный маркер `Audit key: [audit:<id>]` первой строкой;
+              - какое приложение проверялось (значение `APP_URL`);
+              - ссылку на прогон:
+                ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }};
+              - описание проблемы и фактические метрики из
+                `.audit-reports/summary.json` (`id`, `score`, `displayValue`,
+                оценки категорий);
+              - конкретное предлагаемое действие по исправлению;
+              - пометку, что решение о реализации принимает человек: дальше
+                находка проходит через спецификацию и тикеты, а не правится
+                автоматически.
+              Для `mode: training` отметь в теле, что задача учебная и не является
+              подтверждённым дефектом приложения. Если по тому же `[audit:<id>]`
+              ранее был ЗАКРЫТЫЙ issue — явно упомяни это как повторное появление
+              проблемы и свяжи новую задачу ссылкой на прежнюю.
+
+            Случай 3. `findings` пустой при `data_available: true` — новых
+            проблем не найдено. Issue не создавай, зафиксируй чистый результат
+            и оценки категорий.
+
+            В конце сохрани итоговый краткий вывод в файл `.audit-reports/agent-output.md`
+            (каталог игнорируется git, в коммиты не попадёт): статус прогона,
+            оценки Lighthouse по категориям, найденная проблема или «находок
+            нет»/«данных нет», номер созданного или уже существующего issue и
+            ссылка на прогон. Именно этот файл показывается на странице прогона
+            Actions.
+
+      # Вывод агента должен быть виден без скачивания артефакта: одна ссылка на
+      # временный артефакт недостаточна (срок хранения ограничен).
+      - name: Publish step summary
+        if: always()
+        env:
+          # inputs.* и контекст github в run-шагах не читаются напрямую, поэтому
+          # режим и ссылка на прогон передаются явно: заголовок сводки обязан
+          # совпадать с фактическим запуском (schedule всегда live).
+          MODE: ${{ inputs.mode || 'live' }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          if [ -s .audit-reports/agent-output.md ]; then
+            {
+              echo "## Вывод агента аудита (режим: $MODE)"
+              echo
+              cat .audit-reports/agent-output.md
+            } >> "$GITHUB_STEP_SUMMARY"
+          elif [ -s .audit-reports/summary.json ]; then
+            {
+              echo "## Отчёт аудита: агент не оставил вывод, публикуется сводка (режим: $MODE)"
+              echo
+              echo '```json'
+              cat .audit-reports/summary.json
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+          else
+            {
+              echo "## Отчёт аудита не собран — разбирай журнал шага Collect audit report (режим: $MODE)"
+              echo
+              echo "Логи прогона: $RUN_URL"
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Исходные данные прогона сохраняются артефактом при любом исходе.
+      - name: Upload audit report artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: audit-report-${{ github.run_id }}
+          path: .audit-reports/
+          if-no-files-found: warn
+          retention-days: 14

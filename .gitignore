@@ -7,3 +7,7 @@ test-results/
 playwright-report/
 .schemathesis/
 *.log
+# Отчёты регулярного аудита (шаг 5): сводки Lighthouse и вывод агента.
+# Каталог игнорируется — отчёты не попадают в коммиты, но доступны агенту
+# внутри репозитория (external_directory: deny) и выгружаются артефактом.
+.audit-reports/
