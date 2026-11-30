@@ -365,11 +365,14 @@ jobs:
           fi
 
       # Исходные данные прогона сохраняются артефактом при любом исходе.
+      # include-hidden-files: true обязателен, иначе upload-artifact v4 молча
+      # игнорирует каталог .audit-reports/ из-за ведущей точки.
       - name: Upload audit report artifact
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: audit-report-${{ github.run_id }}
           path: .audit-reports/
-          if-no-files-found: warn
+          include-hidden-files: true
+          if-no-files-found: error
           retention-days: 14
