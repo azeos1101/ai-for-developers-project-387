@@ -450,3 +450,10 @@ a {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* Карточка предстоящей брони (спецификация #3, тикет #6): заметка целиком,
+   с переносами строк и переносом длинных строк. */
+.booking-card__note {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

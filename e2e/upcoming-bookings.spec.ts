@@ -2,9 +2,11 @@ import { expect, test, type APIRequestContext } from '@playwright/test'
 
 // Список предстоящих броней на странице предстоящих событий по спецификации #19
 // (тикеты #27, user stories 31–33): карточка брони со всеми полями («DD месяца, HH:MM–HH:MM МСК», «Создано: …»,
-// «тип · NN мин») и пустое состояние «Предстоящих событий пока нет.». Файл идёт последовательно
-// на собственном сервере порта 4586 (webServer в конфиге): первый тест проверяет пустое
-// состояние до создания фикстур, хранилище другого сервера для этого не пригоден.
+// «тип · NN мин») и пустое состояние «Предстоящих событий пока нет.». Тема и заметка гостя
+// (спецификация #3, тикет #6) показываются подписями только для непустых полей; заметка —
+// целиком с сохранением переносов строк. Файл идёт последовательно на собственном сервере
+// порта 4586 (webServer в конфиге): первый тест проверяет пустое состояние до создания фикстур,
+// хранилище другого сервера для этого не пригоден.
 // Фикстуры создают тип и бронь через API. Локаторы — по ролям и доступным текстам (ADR-0002),
 // форматные строки карточки сверяются целиком.
 test.describe.configure({ mode: 'serial' })
@@ -58,12 +60,18 @@ function createdCaption(createdAtIso: string): string {
   return `${pad(moscow.getUTCDate())}.${pad(moscow.getUTCMonth() + 1)}.${moscow.getUTCFullYear()}, ${pad(moscow.getUTCHours())}:${pad(moscow.getUTCMinutes())}`
 }
 
-async function createBookingFixture(request: APIRequestContext): Promise<string> {
+async function ensureType(request: APIRequestContext): Promise<void> {
   const type = await request.post('/api/meeting-types', {
     data: { id: TYPE_ID, name: TYPE_NAME, description: 'Тип для списка предстоящих', duration: 60 },
   })
-  expect(type.ok(), `не удалось создать тип ${TYPE_ID}: ${type.status()}`).toBe(true)
+  expect([201, 409], `тип ${TYPE_ID} не создан: ${type.status()}`).toContain(type.status())
+}
 
+async function createBooking(
+  request: APIRequestContext,
+  overrides: Record<string, unknown> = {},
+): Promise<{ created_at: string }> {
+  await ensureType(request)
   const booking = await request.post('/api/bookings', {
     data: {
       meeting_type_id: TYPE_ID,
@@ -71,12 +79,12 @@ async function createBookingFixture(request: APIRequestContext): Promise<string>
       email: 'maria@example.com',
       date: futureDay(2),
       start: '10:00',
+      ...overrides,
     },
   })
   expect(booking.status(), `бронь-фикстура не создалась: ${booking.status()}`).toBe(201)
 
-  const body = (await booking.json()) as { created_at: string }
-  return body.created_at
+  return (await booking.json()) as { created_at: string }
 }
 
 function bookingsRegion(page: import('@playwright/test').Page) {
@@ -94,8 +102,8 @@ test('пустой список броней — текст пустоты, бл
   await expect(page.getByText('Типы встреч ещё не заведены — создайте первый тип ниже.')).toBeVisible()
 })
 
-test('созданная через API бронь — карточка со всеми полями', async ({ request, page }) => {
-  const createdAt = await createBookingFixture(request)
+test('бронь без темы и заметки — карточка как раньше, без новых подписей', async ({ request, page }) => {
+  const { created_at: createdAt } = await createBooking(request)
   const day = futureDay(2)
 
   await page.goto('/events')
@@ -107,7 +115,33 @@ test('созданная через API бронь — карточка со в�
   await expect(card.getByText(slotCaption(day, '10:00', '11:00'), { exact: true })).toBeVisible()
   await expect(card.getByText(`Создано: ${createdCaption(createdAt)}`, { exact: true })).toBeVisible()
   await expect(card.getByText(`${TYPE_NAME} · 60 мин`, { exact: true })).toBeVisible()
+  // Пустых подписей и прочерков нет (спецификация #3, тикет #6).
+  await expect(card.getByText(/^Тема:/)).toHaveCount(0)
+  await expect(card.getByText(/^Заметка:/)).toHaveCount(0)
 
   // Тип попал и в свой блок — карточка брони его не вытеснила.
   await expect(page.getByRole('region', { name: 'Типы встреч' }).getByRole('article')).toHaveCount(1)
+})
+
+test('бронь с темой и заметкой — подписи целиком, переносы строк сохранены', async ({ request, page }) => {
+  await createBooking(request, {
+    name: 'Пётр Иванов',
+    email: 'petr@example.com',
+    start: '12:00',
+    topic: '  Обсуждение сроков  ',
+    note: '  Первая строка\nВторая строка  ',
+  })
+
+  await page.goto('/events')
+
+  const card = bookingsRegion(page).getByRole('article').filter({ hasText: 'Пётр Иванов' })
+  await expect(card.getByText('Тема: Обсуждение сроков', { exact: true })).toBeVisible()
+
+  const noteBlock = card.getByText(/^Заметка:/)
+  await expect(noteBlock).toBeVisible()
+  // Заметка выводится целиком с сохранением переноса строки, а не через пробел.
+  expect(await noteBlock.evaluate((element) => element.textContent)).toBe(
+    'Заметка: Первая строка\nВторая строка',
+  )
+  expect(await noteBlock.evaluate((element) => getComputedStyle(element).whiteSpace)).toBe('pre-wrap')
 })
