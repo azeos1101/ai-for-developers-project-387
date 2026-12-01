@@ -2,6 +2,8 @@
 :root {
   --color-accent: #ea580c;
   --color-accent-dark: #c2410c;
+  /* #9a3412 — hover заливки кнопок; вместе с accent-dark держит белый текст ≥ 4.5:1 (issue #9). */
+  --color-accent-darker: #9a3412;
   --color-text: #1f2937;
   --color-text-muted: #6b7280;
   --color-surface: #ffffff;
@@ -92,7 +94,7 @@ a {
   display: inline-block;
   padding: 12px 28px;
   border-radius: 8px;
-  background: var(--color-accent);
+  background: var(--color-accent-dark);
   color: var(--color-surface);
   font-size: 17px;
   font-weight: 600;
@@ -100,7 +102,7 @@ a {
 }
 
 .button:hover {
-  background: var(--color-accent-dark);
+  background: var(--color-accent-darker);
   color: var(--color-surface);
 }
 
@@ -408,14 +410,14 @@ a {
   padding: 10px 24px;
   border: none;
   border-radius: 8px;
-  background: var(--color-accent);
+  background: var(--color-accent-dark);
   color: var(--color-surface);
   font: inherit;
   cursor: pointer;
 }
 
 .day-slots__continue:hover {
-  background: var(--color-accent-dark);
+  background: var(--color-accent-darker);
 }
 
 .day-slots__continue:disabled {
