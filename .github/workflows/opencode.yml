@@ -75,14 +75,19 @@ jobs:
       max_pr_runs: ${{ steps.budget.outputs.max_pr_runs }}
       failure_reason: ${{ steps.budget.outputs.failure_reason }}
       blocked: ${{ steps.budget.outputs.blocked }}
+      # Исход шага budget: его падение (чтение PR или истории Actions) джоба
+      # report классифицирует как infra — модель при этом не вызывалась.
+      budget_outcome: ${{ steps.budget.outcome }}
       auth_outcome: ${{ steps.auth.outcome }}
       mise_outcome: ${{ steps.mise.outcome }}
       agent_outcome: ${{ steps.agent.outcome }}
       agent_started_at: ${{ steps.agent_timer.outputs.started_at }}
     steps:
-      # Бюджет PR проверяется ДО вызова модели: до Sign in, до mise и до
-      # Run OpenCode (все они пропущены при blocked=true). Для обычных issues
-      # (не PR) блокировки нет.
+      # Происхождение ветки PR и бюджет PR проверяются ДО вызова модели: до
+      # actions/checkout, до Sign in, до mise и до Run OpenCode (все они
+      # пропущены при blocked=true, OIDC-ключ модели не запрашивается). PR из
+      # чужого fork получает blocked=true и failure_reason=fork_pr. Для
+      # обычных issues (не PR) блокировки нет.
       - name: Check PR run budget (before model call)
         id: budget
         env:
@@ -105,35 +110,52 @@ jobs:
             } >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          head_sha=$(gh pr view "$TARGET_NUMBER" -R "$GITHUB_REPOSITORY" --json headRefOid --jq .headRefOid)
-          # Общий бюджет правок PR: сумма run_attempt по прогонам обоих
+          # Происхождение ветки PR — ДО авторизации OpenCode (до OIDC-ключа
+          # модели): PR из чужого fork не запускает агента и не расходует
+          # запуски. gh api без подавления ошибок: сбой чтения PR роняет шаг
+          # (report классифицирует это как infra), модель не вызывается —
+          # fail-closed. head_sha пишется в outputs сразу: отчёт report обязан
+          # получить Head SHA даже если бюджет посчитать не удалось.
+          head_sha=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$TARGET_NUMBER" --jq '.head.sha // ""')
+          head_repo=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$TARGET_NUMBER" --jq '.head.repo.full_name // ""')
+          echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
+          if [ "$head_repo" != "$GITHUB_REPOSITORY" ]; then
+            {
+              echo "blocked=true"
+              echo "failure_reason=fork_pr"
+              echo "used_attempts=0"
+            } >> "$GITHUB_OUTPUT"
+            echo "::warning::PR #$TARGET_NUMBER из чужого fork ($head_repo) — агент не вызывается, ключ модели не запрашивается"
+            exit 0
+          fi
+          # Общий бюджет правок PR: сумма run_attempt по прогонов обоих
           # пишущих воркфлоу — этого (run-name «opencode #<PR> …») и
           # opencode-fix.yml (run-name «opencode-fix #<PR> …»), чтобы
           # чередование /oc и /fix не обходило MAX_PR_RUNS. Кроме пропущенных
           # (фильтр by if) и текущего прогона; плюс попытки текущего прогона
           # до текущей (run_attempt - 1). Счёт учитывает обычные запуски,
-          # падения, отмены, таймауты и Re-run. Если воркфлоу ещё ни разу не
-          # запускался, Actions API может вернуть ошибку (404) — вклад такого
-          # воркфлоу равен нулю, это безопасный фоллбэк.
+          # падения, отмены, таймауты и Re-run. Чтение истории Actions
+          # fail-closed: без «нулевого» фоллбэка на пустой или ошибочный
+          # ответ. set -e не срабатывает внутри присваивания var=$(func),
+          # поэтому провалы
+          # обрабатываются явно: || return 1 в функции и || exit 1 на местах
+          # вызова — сбой API или jq роняет шаг budget (report классифицирует
+          # его как infra), и модель не вызывается.
           attempts() {
             local workflow="$1" prefix="$2" runs
-            runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow}/runs?per_page=100" 2>/dev/null) || runs=""
-            if [ -z "$runs" ]; then
-              echo 0
-            else
-              printf '%s\n' "$runs" | jq -s --arg prefix "$prefix" --argjson run_id "$RUN_ID" '
-                [ .[] .workflow_runs[]
-                  | select((.display_title // "") | startswith($prefix))
-                  | select(.conclusion != "skipped")
-                  | select(.id != $run_id)
-                  | .run_attempt ] | add // 0'
-            fi
+            runs=$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/workflows/${workflow}/runs?per_page=100") || return 1
+            printf '%s\n' "$runs" | jq -s --arg prefix "$prefix" --argjson run_id "$RUN_ID" '
+              [ .[] .workflow_runs[]
+                | select((.display_title // "") | startswith($prefix))
+                | select(.conclusion != "skipped")
+                | select(.id != $run_id)
+                | .run_attempt ] | add // 0'
           }
-          prior=$(attempts "opencode.yml" "opencode #${TARGET_NUMBER} ")
-          prior=$((prior + $(attempts "opencode-fix.yml" "opencode-fix #${TARGET_NUMBER} ")))
+          prior=$(attempts "opencode.yml" "opencode #${TARGET_NUMBER} ") || exit 1
+          fix_attempts=$(attempts "opencode-fix.yml" "opencode-fix #${TARGET_NUMBER} ") || exit 1
+          prior=$((prior + fix_attempts))
           prior=$((prior + RUN_ATTEMPT - 1))
           {
-            echo "head_sha=$head_sha"
             if [ "$prior" -ge "$MAX_PR_RUNS" ]; then
               echo "blocked=true"
               echo "failure_reason=limit_exhausted"
@@ -217,16 +239,24 @@ jobs:
         with:
           model: opencode/deepseek-v4.1-flash
           mentions: "/opencode,/oc"
+          # Сессия прогона не публикуется: публичной ссылки opncd.ai/s/… нет,
+          # сессия остаётся приватной (в opencode.json — "share": "disabled").
+          share: false
 
   # Отчёт публикует отдельная джоба БЕЗ модели: у неё есть время после
   # остановки агента, она не расходует бюджет и не разжигает цикл исправлений.
   # Причина завершения: limit_exhausted / infra / timeout / agent_failed.
+  # PR из чужого fork (failure_reason=fork_pr) отчёта не получает: событие
+  # отклонено политикой происхождения ветки, это не сбой и не исчерпание
+  # бюджета — достаточно ::warning:: в логах шага budget.
   report:
     needs: [opencode]
     if: >-
       always() &&
       needs.opencode.result != 'skipped' &&
-      (needs.opencode.outputs.blocked == 'true' || needs.opencode.result != 'success')
+      ((needs.opencode.outputs.blocked == 'true' &&
+      needs.opencode.outputs.failure_reason != 'fork_pr') ||
+      needs.opencode.result != 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -240,6 +270,7 @@ jobs:
       USED_ATTEMPTS: ${{ needs.opencode.outputs.used_attempts }}
       MAX_PR_RUNS: ${{ needs.opencode.outputs.max_pr_runs }}
       BLOCKED: ${{ needs.opencode.outputs.blocked }}
+      BUDGET_OUTCOME: ${{ needs.opencode.outputs.budget_outcome }}
       AUTH_OUTCOME: ${{ needs.opencode.outputs.auth_outcome }}
       MISE_OUTCOME: ${{ needs.opencode.outputs.mise_outcome }}
       AGENT_OUTCOME: ${{ needs.opencode.outputs.agent_outcome }}
@@ -263,7 +294,8 @@ jobs:
           reason=agent_failed
           if [ "$BLOCKED" = "true" ]; then
             reason=limit_exhausted
-          elif [ "$AUTH_OUTCOME" = "failure" ] || [ "$MISE_OUTCOME" = "failure" ]; then
+          elif [ "$BUDGET_OUTCOME" = "failure" ] || [ "$AUTH_OUTCOME" = "failure" ] ||
+            [ "$MISE_OUTCOME" = "failure" ]; then
             reason=infra
           elif { [ -z "$AUTH_OUTCOME" ] || [ "$AUTH_OUTCOME" = "skipped" ]; } \
             && { [ -z "$MISE_OUTCOME" ] || [ "$MISE_OUTCOME" = "skipped" ]; } \
@@ -286,7 +318,11 @@ jobs:
             echo "Причина завершения: \`$reason\`"
             if [ "$IS_PR" = "true" ]; then
               echo
-              echo "Бюджет PR: использовано \`$USED_ATTEMPTS\` из \`$MAX_PR_RUNS\` допущенных запусков (общий счёт прогонов opencode и opencode-fix по истории Actions и run_attempt)."
+              if [ -n "${USED_ATTEMPTS:-}" ]; then
+                echo "Бюджет PR: использовано \`$USED_ATTEMPTS\` из \`$MAX_PR_RUNS\` допущенных запусков (общий счёт прогонов opencode и opencode-fix по истории Actions и run_attempt)."
+              else
+                echo "Бюджет PR: счётчик не прочитан (ошибка чтения истории Actions/PR до вызова модели, лимит \`$MAX_PR_RUNS\`)."
+              fi
             fi
             if [ -n "${HEAD_SHA:-}" ]; then
               echo
@@ -298,7 +334,7 @@ jobs:
             case "$reason" in
               limit_exhausted) echo "Лимит запусков на PR исчерпан, модель не вызывалась. Пересмотрите подход новой командой в новом PR или завершите правку самостоятельно." ;;
               timeout) echo "Вызов агента превысил таймаут. Повторите команду /oc, если попыток бюджета осталось, либо проверьте логи и измените подход." ;;
-              infra) echo "Сбой подготовки окружения (авторизация OpenCode/mise/checkout) — ключ модели не использовался. Нужна проверка настроек Actions." ;;
+              infra) echo "Сбой подготовки окружения (чтение PR и истории Actions до вызова модели, авторизация OpenCode/mise/checkout) — ключ модели не использовался. Нужна проверка настроек Actions." ;;
               *) echo "Агент завершился ошибкой. Разберите логи и передайте агенту новую команду или доделайте правку вручную." ;;
             esac
             echo

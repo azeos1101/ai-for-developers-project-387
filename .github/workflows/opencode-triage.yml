@@ -82,6 +82,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           model: opencode/deepseek-v4.1-flash
+          # Сессия прогона не публикуется: публичной ссылки opncd.ai/s/… нет,
+          # сессия остаётся приватной (в opencode.json — "share": "disabled").
+          share: false
           prompt: |
             Проведи первичный триаж нового обращения — issue #${{ github.event.issue.number }}.
 

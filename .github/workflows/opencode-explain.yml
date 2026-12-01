@@ -47,9 +47,36 @@ jobs:
       issues: read
       pull-requests: read
     steps:
+      # Происхождение ветки PR проверяется ДО actions/checkout и до
+      # Sign in to OpenCode: PR из чужого fork не доходит до вызова агента и
+      # не запрашивает OIDC-ключ модели (allowed=false пропускает все
+      # последующие шаги). Обычные issues (не PR) проходят без проверки.
+      # gh api без подавления ошибок: сбой чтения PR роняет шаг, allowed
+      # остаётся пустым и шаги пропускаются — fail-closed.
+      - name: Check PR origin (before OpenCode auth)
+        id: origin
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IS_PR: ${{ github.event_name == 'pull_request_review_comment' || github.event.issue.pull_request != null }}
+          TARGET_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number }}
+        run: |
+          set -euo pipefail
+          if [ "$IS_PR" != "true" ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          head_repo=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$TARGET_NUMBER" --jq '.head.repo.full_name // ""')
+          if [ "$head_repo" = "$GITHUB_REPOSITORY" ]; then
+            echo "allowed=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "allowed=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::PR #$TARGET_NUMBER из чужого fork ($head_repo) — /explain не запускается, ключ модели не запрашивается"
+          fi
+
       # persist-credentials: false — агент работает правами GitHub App,
       # креды GITHUB_TOKEN в git config не нужны (тот же шаг, что в opencode.yml).
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - if: steps.origin.outputs.allowed == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
           persist-credentials: false
@@ -58,8 +85,10 @@ jobs:
       # OIDC-токен GitHub Actions обменивается на временный OPENCODE_API_KEY
       # в OpenCode Console. Единственный секрет репозитория — OPENCODE_CLIENT_ID
       # (client id приложения), сам ключ в Secrets и в файлах не хранится.
-      # Тот же шаг, что в opencode.yml.
+      # Тот же шаг, что в opencode.yml. Шаги ниже выполняются только при
+      # allowed=true: для PR из чужого fork ключ модели не запрашивается.
       - name: Sign in to OpenCode
+        if: steps.origin.outputs.allowed == 'true'
         env:
           AUDIENCE: https://opencode.ai/console
           OPENCODE_CLIENT_ID: ${{ secrets.OPENCODE_CLIENT_ID }}
@@ -94,11 +123,15 @@ jobs:
       # запрещены, из shell только read-only git и gh, поэтому права на
       # запись воркфлоу агенту не нужны даже при отказе фильтра if.
       - name: Run OpenCode
+        if: steps.origin.outputs.allowed == 'true'
         uses: anomalyco/opencode/github@latest
         with:
           model: opencode/deepseek-v4.1-flash
           agent: reader
           mentions: "/explain"
+          # Сессия прогона не публикуется: публичной ссылки opncd.ai/s/… нет,
+          # сессия остаётся приватной (в opencode.json — "share": "disabled").
+          share: false
           prompt: |
             Дай подробный разбор и объяснение в ответ на комментарий с командой
             /explain — ничего в репозитории не меняй.

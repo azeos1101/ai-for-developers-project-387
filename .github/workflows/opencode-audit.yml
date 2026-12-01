@@ -358,6 +358,9 @@ jobs:
         with:
           model: opencode/deepseek-v4.1-flash
           use_github_token: true
+          # Сессия прогона не публикуется: публичной ссылки opncd.ai/s/… нет,
+          # сессия остаётся приватной (в opencode.json — "share": "disabled").
+          share: false
           prompt: |
             Проведи разбор регулярного аудита стенда — прогон workflow `opencode-audit`.
 
