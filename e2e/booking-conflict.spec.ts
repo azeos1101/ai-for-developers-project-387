@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { dayButton, openDay } from './calendar-helpers'
 
 // Конфликт слота по спецификации #19 (тикет #26, user story 15): занятое время нельзя
 // забронировать повторно. Созданная бронь 10:00–11:00 снимает из свободных пересекающиеся
@@ -18,21 +19,6 @@ const TYPE_NAME = 'Конфликтный созвон'
 
 const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000
 
-const MONTHS_GENITIVE = [
-  'января',
-  'февраля',
-  'марта',
-  'апреля',
-  'мая',
-  'июня',
-  'июля',
-  'августа',
-  'сентября',
-  'октября',
-  'ноября',
-  'декабря',
-]
-
 interface DayCount {
   date: string
   available_count: number
@@ -46,28 +32,6 @@ function dateKey(date: Date): string {
   const month = String(date.getUTCMonth() + 1).padStart(2, '0')
   const day = String(date.getUTCDate()).padStart(2, '0')
   return `${date.getUTCFullYear()}-${month}-${day}`
-}
-
-// Доступное имя дня в сетке: «20 ноября» (exact — иначе «1 декабря» попадается в «11/21/31 декабря»).
-function dayButton(page: Page, key: string) {
-  return page.getByRole('button', {
-    name: `${Number(key.slice(8, 10))} ${MONTHS_GENITIVE[Number(key.slice(5, 7)) - 1]}`,
-    exact: true,
-  })
-}
-
-// Открыть день окна: при переходе в следующий месяц переключаемся стрелкой, пока день
-// не станет кликабельным.
-async function openDay(page: Page, key: string): Promise<void> {
-  const cell = dayButton(page, key)
-  const next = page.getByRole('button', { name: 'Следующий месяц' })
-
-  while ((await cell.count()) === 0 || !(await cell.isEnabled())) {
-    await expect(next).toBeEnabled()
-    await next.click()
-  }
-
-  await cell.click()
 }
 
 async function getDays(request: APIRequestContext): Promise<DayCount[]> {

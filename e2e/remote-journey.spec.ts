@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { dayButton, dayName, navigateToDayMonth } from './calendar-helpers'
 
 // Шаг 6 (#33): сценарий гостя и владельца против РАЗВЁРНУТОГО сервиса. При заданном
 // E2E_BASE_URL (mise run test:e2e:remote) playwright.config.ts не поднимает webServer,
@@ -20,21 +21,6 @@ const TYPE_NAME = `Прогон деплоя ${RUN_SUFFIX}`
 const GUEST_NAME = 'Гость деплоя'
 const GUEST_EMAIL = `guest-${RUN_SUFFIX}@example.com`
 
-const MONTHS_GENITIVE = [
-  'января',
-  'февраля',
-  'марта',
-  'апреля',
-  'мая',
-  'июня',
-  'июля',
-  'августа',
-  'сентября',
-  'октября',
-  'ноября',
-  'декабря',
-]
-
 interface DayCount {
   date: string
   available_count: number
@@ -44,27 +30,6 @@ interface SlotJson {
   start: string
   end: string
   available: boolean
-}
-
-// Доступное имя дня в сетке: «22 ноября» (exact — иначе «1 декабря» попадается в «11/21/31 декабря»).
-function dayName(key: string): string {
-  return `${Number(key.slice(8, 10))} ${MONTHS_GENITIVE[Number(key.slice(5, 7)) - 1]}`
-}
-
-function dayButton(page: Page, key: string) {
-  return page.getByRole('button', { name: dayName(key), exact: true })
-}
-
-// Открыть день окна: при переходе в следующий месяц переключаемся стрелкой, пока день
-// не станет кликабельным (образец openDay из booking-journey.spec.ts).
-async function openDay(page: Page, key: string): Promise<void> {
-  const cell = dayButton(page, key)
-  const next = page.getByRole('button', { name: 'Следующий месяц' })
-
-  while ((await cell.count()) === 0 || !(await cell.isEnabled())) {
-    await expect(next).toBeEnabled()
-    await next.click()
-  }
 }
 
 function bookingsRegion(page: Page) {
@@ -119,7 +84,7 @@ test('гость записывается, владелец видит брон�
   const day = dayEntry!.date
 
   const cell = dayButton(page, day)
-  await openDay(page, day)
+  await navigateToDayMonth(page, day)
   await expect(cell.getByText(`${dayEntry!.available_count} св.`)).toBeVisible()
   await cell.click()
 

@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { dayButton, dayName, navigateToDayMonth } from './calendar-helpers'
 
 // Финальный эталонный сквозной сценарий спецификации #19 (тикет #32): ровно один флоу
 // гостя от главной до видимости брони владельцу — главная → «Записаться →» → выбор типа
@@ -24,21 +25,6 @@ const SLOT_START = '10:00'
 
 const MOSCOW_OFFSET_MS = 3 * 60 * 60 * 1000
 
-const MONTHS_GENITIVE = [
-  'января',
-  'февраля',
-  'марта',
-  'апреля',
-  'мая',
-  'июня',
-  'июля',
-  'августа',
-  'сентября',
-  'октября',
-  'ноября',
-  'декабря',
-]
-
 interface DayCount {
   date: string
   available_count: number
@@ -62,27 +48,6 @@ function futureDay(offset: number): string {
   const month = String(moscow.getUTCMonth() + 1).padStart(2, '0')
   const day = String(moscow.getUTCDate()).padStart(2, '0')
   return `${moscow.getUTCFullYear()}-${month}-${day}`
-}
-
-// Доступное имя дня в сетке: «22 ноября» (exact — иначе «1 декабря» попадается в «11/21/31 декабря»).
-function dayName(key: string): string {
-  return `${Number(key.slice(8, 10))} ${MONTHS_GENITIVE[Number(key.slice(5, 7)) - 1]}`
-}
-
-function dayButton(page: Page, key: string) {
-  return page.getByRole('button', { name: dayName(key), exact: true })
-}
-
-// Открыть день окна: при переходе в следующий месяц переключаемся стрелкой, пока день
-// не станет кликабельным (образец openDay из booking-flow.spec.ts).
-async function openDay(page: Page, key: string): Promise<void> {
-  const cell = dayButton(page, key)
-  const next = page.getByRole('button', { name: 'Следующий месяц' })
-
-  while ((await cell.count()) === 0 || !(await cell.isEnabled())) {
-    await expect(next).toBeEnabled()
-    await next.click()
-  }
 }
 
 // Ожидаемая подпись «Создано: DD.MM.YYYY, HH:MM»: created_at из API пересчитывается в
@@ -135,7 +100,7 @@ test('гость записывается от главной, владелец 
   expect(dayEntry!.available_count).toBeGreaterThan(0)
 
   const cell = dayButton(page, day)
-  await openDay(page, day)
+  await navigateToDayMonth(page, day)
   await expect(cell.getByText(`${dayEntry!.available_count} св.`)).toBeVisible()
   await cell.click()
 

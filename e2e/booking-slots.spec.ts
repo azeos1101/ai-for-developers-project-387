@@ -1,4 +1,5 @@
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
+import { dayButton, openDay } from './calendar-helpers'
 
 // Слоты дня на странице записи (спецификация #19, тикет #24, user stories 7–10): клик по дню
 // окна показывает колонку слотов со статусами «Свободно»/«Занято» и колонку информации (дата,
@@ -61,28 +62,6 @@ function dateKey(date: Date): string {
 // Длинная подпись дня для колонки информации: «22 ноября 2026 г.».
 function dayCaption(key: string): string {
   return `${Number(key.slice(8, 10))} ${MONTHS_GENITIVE[Number(key.slice(5, 7)) - 1]} ${key.slice(0, 4)} г.`
-}
-
-// Доступное имя дня в сетке: «20 ноября» (exact — иначе «1 декабря» попадается в «11/21/31 декабря»).
-function dayButton(page: Page, key: string) {
-  return page.getByRole('button', {
-    name: `${Number(key.slice(8, 10))} ${MONTHS_GENITIVE[Number(key.slice(5, 7)) - 1]}`,
-    exact: true,
-  })
-}
-
-// Открыть день окна: при переходе в следующий месяц переключаемся стрелкой, пока день
-// не станет кликабельным (в чужом месяце он серая заглушка или отсутствует).
-async function openDay(page: Page, key: string): Promise<void> {
-  const cell = dayButton(page, key)
-  const next = page.getByRole('button', { name: 'Следующий месяц' })
-
-  while ((await cell.count()) === 0 || !(await cell.isEnabled())) {
-    await expect(next).toBeEnabled()
-    await next.click()
-  }
-
-  await cell.click()
 }
 
 async function getDays(request: APIRequestContext): Promise<DayCount[]> {
