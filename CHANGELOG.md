@@ -1,5 +1,30 @@
 # Changelog
 
+## [1.1.0](https://github.com/azeos1101/ai-for-developers-project-387/compare/v1.0.0...v1.1.0) (2026-12-01)
+
+
+### Features
+
+* вынести повторяющиеся сценарии репозитория в проектные скиллы ([379e554](https://github.com/azeos1101/ai-for-developers-project-387/commit/379e554b5efb9bbd8295de2c510f41baac2a32ea))
+* добавить кастомных агентов OpenCode с разделением прав (reader, coder) ([58793b4](https://github.com/azeos1101/ai-for-developers-project-387/commit/58793b4ca7eec584cd8a25c84eb623d2d160ff53))
+* добавить метрики /api/metrics и внешние сигналы в регулярный аудит ([d64f724](https://github.com/azeos1101/ai-for-developers-project-387/commit/d64f724ad00c03a4f764f210feff6ad47eb5cb50))
+* классифицировать регрессии и отсутствие данных в регулярном аудите ([097f0ca](https://github.com/azeos1101/ai-for-developers-project-387/commit/097f0ca5e3c64aae083644877b5eb9d45cdfd6fc))
+* тема и заметка в карточке предстоящих событий ([#6](https://github.com/azeos1101/ai-for-developers-project-387/issues/6)) ([732f93b](https://github.com/azeos1101/ai-for-developers-project-387/commit/732f93bad48ff63bdb062215686731a0d8acab6b))
+* тема и заметка в контракте и API брони ([#4](https://github.com/azeos1101/ai-for-developers-project-387/issues/4)) ([07653bd](https://github.com/azeos1101/ai-for-developers-project-387/commit/07653bd35518a55f82c3b32c7dba7b24240c9b4e))
+* тема и заметка на экране подтверждения и успеха ([#5](https://github.com/azeos1101/ai-for-developers-project-387/issues/5)) ([cfeaa65](https://github.com/azeos1101/ai-for-developers-project-387/commit/cfeaa65b1ca8110e1df2808632a385f0208f072d))
+* тема разговора и заметка гостя в брони ([#2](https://github.com/azeos1101/ai-for-developers-project-387/issues/2)) ([f0a0ef2](https://github.com/azeos1101/ai-for-developers-project-387/commit/f0a0ef2d8a704d54286d42f993a3bf95796194ce))
+
+
+### Bug Fixes
+
+* включить include-hidden-files для выгрузки артефакта аудита ([0e7decb](https://github.com/azeos1101/ai-for-developers-project-387/commit/0e7decb903cc8a82740e73fd3dc5eb4730622c27))
+* выдать pull-requests: write джобе report для комментария в PR ([601f901](https://github.com/azeos1101/ai-for-developers-project-387/commit/601f90176267fa769e800cd44e9fbb51097596d9))
+* запускать rackup напрямую через exec в Playwright без зависаний пайпа ([630056a](https://github.com/azeos1101/ai-for-developers-project-387/commit/630056a08caf35821d09956f5af48b5d6f332cd8))
+* передать -R в gh для budget/report и увеличить таймаут opencode ([74e86c3](https://github.com/azeos1101/ai-for-developers-project-387/commit/74e86c39384ab541a6d18b99ba3b593f1d173be2))
+* поднять контраст оранжевых кнопок до 4.5:1 ([#9](https://github.com/azeos1101/ai-for-developers-project-387/issues/9)) ([8a4d83f](https://github.com/azeos1101/ai-for-developers-project-387/commit/8a4d83fa7e826707c06c7445482e37f9bdbf5989))
+* показывать ошибки лимитов темы и заметки ([#5](https://github.com/azeos1101/ai-for-developers-project-387/issues/5)) ([6f4413e](https://github.com/azeos1101/ai-for-developers-project-387/commit/6f4413ec751b168caac4c5c854535c011153d21b))
+* убрать гонку переключения месяца в openDay для e2e-тестов календаря ([820093a](https://github.com/azeos1101/ai-for-developers-project-387/commit/820093a0cc0c3aaab0878060b402c107dc5e4ad9))
+
 ## 1.0.0 (2026-11-29)
 
 
